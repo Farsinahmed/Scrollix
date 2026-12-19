@@ -132,14 +132,15 @@ data class Baseline(
     val avgDailyMs: Long,
     val avgDailyScrolls: Int,
     val finalizedOn: String,
+    val unavailable: Boolean = false,
 )
 
 @Serializable
 data class WeeklyReport(
     val weekStart: String,
     val totalMs: Long,
-    val savedMs: Long,
-    val scrollsAvoided: Int,
+    val savedMs: Long?,
+    val scrollsAvoided: Int?,
     val focusMs: Long,
     val trackedDays: Int,
     val deltaTotalPct: Double?,
@@ -158,7 +159,9 @@ data class AppSettings(
     val perAppScrollDebounceMs: Map<String, Long> = emptyMap(),
     val perAppMinVerticalDeltaPx: Map<String, Int> = emptyMap(),
     val perAppAllowUnknownDirection: Map<String, Boolean> = emptyMap(),
+    val perAppCountingMode: Map<String, CountingMode> = emptyMap(),
     val perAppReliability: Map<String, ScrollReliability> = emptyMap(),
+    val skipObserveBaseline: Boolean = false,
     val installTimestampMs: Long = 0L,
     val installDateKey: String = "",
     val onboardingCompleted: Boolean = false,

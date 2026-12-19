@@ -17,6 +17,12 @@ enum class ScrollDirection {
     UNKNOWN,
 }
 
+enum class CountingMode {
+    AUTO,
+    SCROLL_AND_TIME,
+    TIME_ONLY,
+}
+
 /**
  * Per-app scroll burst and continuous session thresholds without reading view content.
  */
@@ -27,6 +33,7 @@ data class ScrollThresholdConfig(
     val sessionGapThresholdMs: Long = DEFAULT_SESSION_GAP_MS,
     val minVerticalDeltaPx: Int = DEFAULT_MIN_VERTICAL_DELTA_PX,
     val allowUnknownDirection: Boolean = true,
+    val countingMode: CountingMode = CountingMode.AUTO,
     val approximate: Boolean = false,
 ) {
     companion object {
