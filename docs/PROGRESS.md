@@ -29,5 +29,12 @@ This file tracks milestone execution so work can resume cleanly across sessions 
 - **Next step**: Complete Milestone 3 (`:core:domain`) and commit.
 
 ## Milestone 3 — Core Domain Engines (`:core:domain`)
+- **Status**: done
+- **Commit**: `b3cea1b`
+- **Tests run & result**: `./gradlew :core:model:test :core:domain:test :core:database:testDebugUnitTest assembleDebug` — PASSED (`DomainApiIsolationTest`, `ForegroundWindowStateMachineTest`, `ScrollBurstDetectorTest`, `LimitEvaluatorTest`, `ClockGuardTest`, `FocusIntervalCalculatorTest`, `UsageStatsReconcilerTest`, `SettingsGateAndUnlockTest`, `ScrollSessionTrackerAndHealthTest`, `BaselineReportAndRetentionTest`).
+- **Decisions**: Kept all domain rules pure using `WallClock`/`ElapsedClock`/`BootInfo` abstractions; added Strategy 3 in-app fallback & notification-denied skip to `UnlockLaunchStrategy`.
+- **Next step**: Implement `:core:data` (Milestone 4).
+
+## Milestone 4 — Data & Repository Layer (`:core:data`)
 - **Status**: in_progress
-- **Next step**: Fix `ScrollSessionTrackerAndHealthTest` 15-minute activity stepping, update `UnlockLaunchStrategy` for Strategy 3 & denied-notifications handling, run all Milestone 3 tests, and commit.
+- **Next step**: Build `SettingsDataStore`, atomic flush transactions, `LockRepository`, `MaintenanceRepository` with `Mutex`, `DataExportManager`, and Robolectric repository tests.

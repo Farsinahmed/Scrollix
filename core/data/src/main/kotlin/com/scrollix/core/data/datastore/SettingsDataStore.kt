@@ -1,0 +1,193 @@
+package com.scrollix.core.data.datastore
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.scrollix.core.model.AppSettings
+import com.scrollix.core.model.CountingMode
+import com.scrollix.core.model.DateKeyUtils
+import com.scrollix.core.model.ScrollReliability
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.time.ZoneId
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "scrollix_settings")
+
+@Singleton
+class SettingsDataStore @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        AppSettings(
+            unlockDurationMin = prefs[KEY_UNLOCK_DURATION_MIN] ?: AppSettings.DEFAULT_UNLOCK_DURATION_MIN,
+            breakReminderMin = prefs[KEY_BREAK_REMINDER_MIN] ?: AppSettings.DEFAULT_BREAK_REMINDER_MIN,
+            breakGapSeconds = prefs[KEY_BREAK_GAP_SECONDS] ?: AppSettings.DEFAULT_BREAK_GAP_SECONDS,
+            breakSnoozeMin = prefs[KEY_BREAK_SNOOZE_MIN] ?: AppSettings.DEFAULT_BREAK_SNOOZE_MIN,
+            warningThresholds = parseThresholds(prefs[KEY_WARNING_THRESHOLDS]),
+            perAppScrollDebounceMs = decodeMap(prefs[KEY_DEBOUNCE_MAP]),
+            perAppMinVerticalDeltaPx = decodeMap(prefs[KEY_MIN_DY_MAP]),
+            perAppAllowUnknownDirection = decodeMap(prefs[KEY_ALLOW_UNKNOWN_MAP]),
+            perAppCountingMode = decodeMap<String>(prefs[KEY_COUNTING_MODE_MAP])
+                .mapValues { runCatching { CountingMode.valueOf(it.value) }.getOrDefault(CountingMode.AUTO) },
+            perAppReliability = decodeMap<String>(prefs[KEY_RELIABILITY_MAP])
+                .mapValues { runCatching { ScrollReliability.valueOf(it.value) }.getOrDefault(ScrollReliability.GOOD) },
+            skipObserveBaseline = prefs[KEY_SKIP_OBSERVE] ?: false,
+            installTimestampMs = prefs[KEY_INSTALL_TS_MS] ?: 0L,
+            installDateKey = prefs[KEY_INSTALL_DATE_KEY] ?: "",
+            onboardingCompleted = prefs[KEY_ONBOARDING_DONE] ?: false,
+        )
+    }
+
+    val sentWarningKeys: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->
+        prefs[KEY_SENT_WARNINGS] ?: emptySet()
+    }
+
+    suspend fun current(): AppSettings = settings.first()
+
+    suspend fun ensureInstallInitialized(nowWallMs: Long, zoneId: ZoneId) {
+        context.settingsDataStore.edit { prefs ->
+            if ((prefs[KEY_INSTALL_TS_MS] ?: 0L) <= 0L) {
+                prefs[KEY_INSTALL_TS_MS] = nowWallMs
+                prefs[KEY_INSTALL_DATE_KEY] = DateKeyUtils.dateKeyFromEpochMillis(nowWallMs, zoneId)
+            }
+        }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.settingsDataStore.edit { it[KEY_ONBOARDING_DONE] = completed }
+    }
+
+    suspend fun setUnlockDurationMin(minutes: Int) {
+        context.settingsDataStore.edit { it[KEY_UNLOCK_DURATION_MIN] = minutes.coerceIn(1, 60) }
+    }
+
+    suspend fun setBreakReminderMin(minutes: Int) {
+        context.settingsDataStore.edit { it[KEY_BREAK_REMINDER_MIN] = minutes.coerceIn(1, 120) }
+    }
+
+    suspend fun setBreakGapSeconds(seconds: Int) {
+        context.settingsDataStore.edit { it[KEY_BREAK_GAP_SECONDS] = seconds.coerceIn(5, 300) }
+    }
+
+    suspend fun setWarningThresholds(thresholds: List<Int>) {
+        val cleaned = thresholds.filter { it in 10..100 }.distinct().sorted()
+        context.settingsDataStore.edit { it[KEY_WARNING_THRESHOLDS] = cleaned.joinToString(",") }
+    }
+
+    suspend fun setPerAppScrollDebounce(packageName: String, debounceMs: Long) {
+        context.settingsDataStore.edit { prefs ->
+            val map = decodeMap<Long>(prefs[KEY_DEBOUNCE_MAP]).toMutableMap()
+            map[packageName] = debounceMs
+            prefs[KEY_DEBOUNCE_MAP] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun setPerAppMinVerticalDelta(packageName: String, minDy: Int) {
+        context.settingsDataStore.edit { prefs ->
+            val map = decodeMap<Int>(prefs[KEY_MIN_DY_MAP]).toMutableMap()
+            map[packageName] = minDy
+            prefs[KEY_MIN_DY_MAP] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun setPerAppAllowUnknownDirection(packageName: String, allow: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            val map = decodeMap<Boolean>(prefs[KEY_ALLOW_UNKNOWN_MAP]).toMutableMap()
+            map[packageName] = allow
+            prefs[KEY_ALLOW_UNKNOWN_MAP] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun resetPerAppScrollThresholds(packageName: String) {
+        context.settingsDataStore.edit { prefs ->
+            val deb = decodeMap<Long>(prefs[KEY_DEBOUNCE_MAP]).toMutableMap().apply { remove(packageName) }
+            val dy = decodeMap<Int>(prefs[KEY_MIN_DY_MAP]).toMutableMap().apply { remove(packageName) }
+            val unk = decodeMap<Boolean>(prefs[KEY_ALLOW_UNKNOWN_MAP]).toMutableMap().apply { remove(packageName) }
+            prefs[KEY_DEBOUNCE_MAP] = json.encodeToString(deb)
+            prefs[KEY_MIN_DY_MAP] = json.encodeToString(dy)
+            prefs[KEY_ALLOW_UNKNOWN_MAP] = json.encodeToString(unk)
+        }
+    }
+
+    suspend fun setPerAppCountingMode(packageName: String, mode: CountingMode) {
+        context.settingsDataStore.edit { prefs ->
+            val map = decodeMap<String>(prefs[KEY_COUNTING_MODE_MAP]).toMutableMap()
+            map[packageName] = mode.name
+            prefs[KEY_COUNTING_MODE_MAP] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun setPerAppReliability(packageName: String, reliability: ScrollReliability) {
+        context.settingsDataStore.edit { prefs ->
+            val map = decodeMap<String>(prefs[KEY_RELIABILITY_MAP]).toMutableMap()
+            map[packageName] = reliability.name
+            prefs[KEY_RELIABILITY_MAP] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun setSkipObserveBaseline(skip: Boolean) {
+        context.settingsDataStore.edit { it[KEY_SKIP_OBSERVE] = skip }
+    }
+
+    suspend fun addSentWarningKeys(newKeys: Collection<String>, activeDate: String) {
+        if (newKeys.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val existing = (prefs[KEY_SENT_WARNINGS] ?: emptySet())
+                .filter { it.startsWith("$activeDate|") }
+                .toMutableSet()
+            existing.addAll(newKeys)
+            prefs[KEY_SENT_WARNINGS] = existing
+        }
+    }
+
+    suspend fun clearAllUserStatsPreferences() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(KEY_SENT_WARNINGS)
+            prefs.remove(KEY_SKIP_OBSERVE)
+            prefs.remove(KEY_RELIABILITY_MAP)
+        }
+    }
+
+    private fun parseThresholds(raw: String?): List<Int> {
+        if (raw.isNullOrBlank()) return AppSettings.DEFAULT_WARNING_THRESHOLDS
+        return raw.split(',').mapNotNull { it.trim().toIntOrNull() }.ifEmpty { AppSettings.DEFAULT_WARNING_THRESHOLDS }
+    }
+
+    private inline fun <reified V> decodeMap(raw: String?): Map<String, V> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, V>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    companion object {
+        private val KEY_UNLOCK_DURATION_MIN = intPreferencesKey("unlock_duration_min")
+        private val KEY_BREAK_REMINDER_MIN = intPreferencesKey("break_reminder_min")
+        private val KEY_BREAK_GAP_SECONDS = intPreferencesKey("break_gap_seconds")
+        private val KEY_BREAK_SNOOZE_MIN = intPreferencesKey("break_snooze_min")
+        private val KEY_WARNING_THRESHOLDS = stringPreferencesKey("warning_thresholds")
+        private val KEY_DEBOUNCE_MAP = stringPreferencesKey("debounce_map")
+        private val KEY_MIN_DY_MAP = stringPreferencesKey("min_dy_map")
+        private val KEY_ALLOW_UNKNOWN_MAP = stringPreferencesKey("allow_unknown_map")
+        private val KEY_COUNTING_MODE_MAP = stringPreferencesKey("counting_mode_map")
+        private val KEY_RELIABILITY_MAP = stringPreferencesKey("reliability_map")
+        private val KEY_SKIP_OBSERVE = booleanPreferencesKey("skip_observe_baseline")
+        private val KEY_INSTALL_TS_MS = longPreferencesKey("install_ts_ms")
+        private val KEY_INSTALL_DATE_KEY = stringPreferencesKey("install_date_key")
+        private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        private val KEY_SENT_WARNINGS = stringSetPreferencesKey("sent_warnings")
+    }
+}
