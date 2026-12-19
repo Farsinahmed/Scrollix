@@ -57,5 +57,60 @@ This file tracks milestone execution so work can resume cleanly across sessions 
 - **Next step**: Implement Milestone 5c (`FocusOverlayController`, 3 unlock strategies, `PendingIntent` hygiene, `NotificationHelper`, `TrackingForegroundService`, `BootReceiver`, `PackageChangeReceiver`, Workers).
 
 ## Milestone 5c — Overlay, Unlock Strategies, Notifications, Keep-Alive & Workers
+- **Status**: done
+- **Commit**: `7ea0de0`
+- **Tests run & result**: `./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :app:verifyReleaseNoSpike assembleDebug assembleRelease` — PASSED (12 debug unit tests + release unit test + `verifyReleaseNoSpike`).
+- **Decisions**: `FocusOverlayController` accepts `uiContext` defaulting to `service` for clean Robolectric view inflation while keeping `service` for `WindowManager` and `AudioManager`. `NotificationHelper` manages 5 channels (`service`, `warnings`, `break`, `report`, `unlock`).
+- **Next step**: Implement Milestone 6 (all 7 Compose UI screens + ViewModels).
+
+## Milestone 6 — Compose Material 3 UI Screens
 - **Status**: in_progress
-- **Next step**: Implement `NotificationHelper`, `FocusOverlayController`, `TrackingForegroundService`, receivers, WorkManager jobs, and overlay/PendingIntent Robolectric tests.
+- **Screen Element Checklist** (built and wired; pending final Milestone 6 build/test pass):
+  - **Onboarding**:
+    - [x] Honest disclosure (`eventType, packageName, eventTime, scrollDeltaX, scrollDeltaY` + all vertical scrolling in tracked apps)
+    - [x] Android 13+ Restricted Settings step (`ACTION_APPLICATION_DETAILS_SETTINGS`)
+    - [x] Accessibility service step (with greyed-out fallback instructions)
+    - [x] Optional Usage Access step (`PACKAGE_USAGE_STATS`)
+    - [x] Notifications permission step (`POST_NOTIFICATIONS`)
+    - [x] Battery optimization step (`ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`, no `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`)
+    - [x] `"Keep Scrollix running"` brand battery guidance step
+    - [x] `KeyguardManager.isDeviceSecure` verification gate
+  - **Dashboard**:
+    - [x] Health banners (`SERVICE_DISABLED`, `SERVICE_NOT_RUNNING`) with settings buttons
+    - [x] `DebugWarningProvider` dual-service warning banner (debug only)
+    - [x] `CLOCK_SUSPECT` banner (`"Date/time changed. Scrollix is using its internal timer."` + `"Re-sync date tracking"`)
+    - [x] Denied-notifications warning/break banners + persistent hint
+    - [x] `"Background keep-alive unavailable"` note when FGS unavailable
+    - [x] `"Time accuracy: standard"` / `"Time accuracy: enhanced"` note
+    - [x] `"Tracking was off for N min today"` banner when `N >= 5`
+    - [x] `"Limits start on <date>"` + `"Collecting baseline: day X of 7"` + `"Start enforcing now"` confirmation dialog during observe-only
+    - [x] Per-app cards with progress bars, `"scrolls (approx.)"` / `"not available for this app"` (`TIME_ONLY`), reliability badge, derived lock status, and Strategy 3 `"Unlock"` button ONLY when derived state is locked and not `observeOnly`
+  - **App Limits**:
+    - [x] Select among the 4 supported apps
+    - [x] Daily time limit (min) & scroll limit (hidden/disabled in `TIME_ONLY`), enable/disable toggle
+    - [x] `SettingsGate` protection for raising limits or disabling/removing app (lowering allowed without auth)
+    - [x] Immediate lock/unlock re-evaluation on mid-day change; session invalidation on leave
+  - **Unlock Screen**:
+    - [x] Single-use 60s `UnlockToken` validation (launcher open without token never opens unlock)
+    - [x] App name & today's stats
+    - [x] `BiometricPrompt` (`BIOMETRIC_WEAK or DEVICE_CREDENTIAL`, no `setNegativeButtonText`) + `isDeviceSecure` check
+    - [x] `UnlockFlowState` handling (`AUTH_CANCELLED` -> Home, `AUTH_FAILED` -> retry, `AUTH_LOCKED_OUT` -> Close)
+    - [x] Mandatory Intention question (`Study`, `Communication`, `Entertainment`, `Other` + optional note)
+    - [x] State discard on leaving/back/process death; direct relaunch of unlocked app via `getLaunchIntentForPackage(pkg)`
+  - **Weekly Report**:
+    - [x] Current & previous week views with Compose `Canvas` charts
+    - [x] `"Collecting baseline: day X of 7"` banner during baseline
+    - [x] `"N/A"` on first week or unavailable baseline; `"Partial week (N days)"` label
+    - [x] `"Focus time counts only the time your phone was in use while an app was locked."`
+  - **Settings**:
+    - [x] Unlock duration (`SettingsGate`), break interval, warning thresholds, per-app `CountingMode` & scroll sensitivity
+    - [x] `"Start enforcing now"` (unprotected) & `"Re-sync date tracking"` (`SettingsGate`)
+    - [x] CSV/JSON export (`cacheDir` + `FileProvider`) & `"Delete all data now"` (`SettingsGate`)
+  - **Debug & Calibration**:
+    - [x] `DebugWarningProvider` dual-service banner (debug only)
+    - [x] `"scroll events enabled: yes/no"` & delivered scroll events/min counter
+    - [x] `minVerticalDeltaPx` & `allowUnknownDirection` controls with Reset
+    - [x] Simulate scroll events tool
+    - [x] 20-second Scroll calibration (`GOOD`/`APPROXIMATE`/`UNRELIABLE`)
+    - [x] 20-second Event Diagnostics (`TYPE_WINDOW_STATE_CHANGED`, `TYPE_VIEW_SCROLLED`, `VERTICAL`/`HORIZONTAL`/`UNKNOWN`, `min`/`max |dy|`)
+- **Next step**: Verify Milestone 6 build & tests, commit, then start Milestone 7.

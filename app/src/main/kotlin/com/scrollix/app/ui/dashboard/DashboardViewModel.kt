@@ -1,0 +1,268 @@
+package com.scrollix.app.ui.dashboard
+
+import android.content.ComponentName
+import android.content.Context
+import android.provider.Settings
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.scrollix.app.ScrollixAccessibilityService
+import com.scrollix.app.di.DebugWarningProvider
+import com.scrollix.app.notification.NotificationHelper
+import com.scrollix.app.tracking.InAppAlert
+import com.scrollix.app.tracking.TrackingEngine
+import com.scrollix.app.tracking.UsageBootstrapHintReader
+import com.scrollix.app.ui.auth.DeviceAuthHelper
+import com.scrollix.core.data.datastore.SettingsDataStore
+import com.scrollix.core.data.repository.LockRepository
+import com.scrollix.core.data.repository.MaintenanceRepository
+import com.scrollix.core.data.repository.UsageRepository
+import com.scrollix.core.domain.BaselineCalculator
+import com.scrollix.core.domain.BootInfo
+import com.scrollix.core.domain.CalibrationClassifier
+import com.scrollix.core.domain.EffectiveUsageCalculator
+import com.scrollix.core.domain.ElapsedClock
+import com.scrollix.core.domain.LimitEvaluator
+import com.scrollix.core.domain.TrackingHealthEvaluator
+import com.scrollix.core.domain.WallClock
+import com.scrollix.core.model.AppCatalog
+import com.scrollix.core.model.AppSettings
+import com.scrollix.core.model.ClockStatus
+import com.scrollix.core.model.CountingMode
+import com.scrollix.core.model.DateKeyUtils
+import com.scrollix.core.model.ScrollReliability
+import com.scrollix.core.model.TrackingHealthState
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class AppDashboardCard(
+    val packageName: String,
+    val label: String,
+    val enabled: Boolean,
+    val usedMs: Long,
+    val timeLimitMin: Int,
+    val scrollCount: Int,
+    val scrollLimit: Int,
+    val countingMode: CountingMode,
+    val reliability: ScrollReliability,
+    val isLocked: Boolean,
+    val unlockMinutesRemaining: Int?,
+    val observeOnly: Boolean,
+)
+
+data class DashboardUiState(
+    val effectiveDate: String = "",
+    val healthState: TrackingHealthState = TrackingHealthState.OK,
+    val dualServiceDebugWarning: String? = null,
+    val clockStatus: ClockStatus = ClockStatus.NORMAL,
+    val notificationsAllowed: Boolean = true,
+    val usageAccessGranted: Boolean = false,
+    val keepAliveUnavailable: Boolean = false,
+    val deviceSecure: Boolean = true,
+    val trackingGapMinutesToday: Long = 0L,
+    val observeOnly: Boolean = false,
+    val baselineDayNumber: Int = 1,
+    val limitsStartDate: String = "",
+    val totalUsedMsToday: Long = 0L,
+    val totalScrollsToday: Int = 0,
+    val inAppAlerts: List<InAppAlert> = emptyList(),
+    val appCards: List<AppDashboardCard> = emptyList(),
+)
+
+@HiltViewModel
+class DashboardViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val usageRepository: UsageRepository,
+    private val lockRepository: LockRepository,
+    private val maintenanceRepository: MaintenanceRepository,
+    private val settingsDataStore: SettingsDataStore,
+    private val trackingEngine: TrackingEngine,
+    private val usageBootstrapHintReader: UsageBootstrapHintReader,
+    private val notificationHelper: NotificationHelper,
+    private val debugWarningProvider: DebugWarningProvider,
+    private val wallClock: WallClock,
+    private val elapsedClock: ElapsedClock,
+    private val bootInfo: BootInfo,
+) : ViewModel() {
+
+    private val refreshTick = MutableStateFlow(0)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val usageForEffectiveDate = trackingEngine.liveState.flatMapLatest { live ->
+        val date = live.effectiveDate.ifBlank {
+            DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
+        }
+        usageRepository.observeUsageForDate(date)
+    }
+
+    val uiState: StateFlow<DashboardUiState> = combine(
+        trackingEngine.liveState,
+        usageRepository.observeTrackedApps(),
+        usageForEffectiveDate,
+        lockRepository.observeLockStates(),
+        settingsDataStore.settings,
+        usageRepository.observeCheckpoint(),
+        refreshTick,
+    ) { values ->
+        val live = values[0] as com.scrollix.app.tracking.TrackingLiveState
+        @Suppress("UNCHECKED_CAST")
+        val apps = values[1] as List<com.scrollix.core.model.TrackedApp>
+        @Suppress("UNCHECKED_CAST")
+        val usages = (values[2] as List<com.scrollix.core.model.DailyUsage>).associateBy { it.packageName }
+        @Suppress("UNCHECKED_CAST")
+        val locks = (values[3] as List<com.scrollix.core.model.LockState>).associateBy { it.packageName }
+        val settings = values[4] as AppSettings
+        val checkpoint = values[5] as com.scrollix.core.model.FlushCheckpoint?
+
+        val effDate = live.effectiveDate.ifBlank {
+            DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
+        }
+        val nowElapsed = elapsedClock.nowMs()
+        val boot = bootInfo.bootCount()
+        val zone = wallClock.zone()
+
+        val observeOnly = BaselineCalculator.isObserveOnly(
+            effectiveDate = effDate,
+            installDateKey = settings.installDateKey,
+            installTimestampMs = settings.installTimestampMs,
+            skipObserve = settings.skipObserveBaseline,
+            zoneId = zone,
+        )
+        val baselineDay = if (settings.installDateKey.isNotBlank()) {
+            BaselineCalculator.collectingDayNumber(effDate, settings.installDateKey, settings.installTimestampMs, zone)
+        } else {
+            1
+        }
+        val limitsStartDate = if (settings.installDateKey.isNotBlank()) {
+            BaselineCalculator.baselineEndDate(settings.installDateKey, settings.installTimestampMs, zone)
+        } else {
+            ""
+        }
+
+        val health = TrackingHealthEvaluator.evaluate(
+            serviceEnabledInSettings = isRealAccessibilityEnabled(),
+            isScreenOff = !trackingEngine.isScreenCurrentlyInteractive(),
+            heartbeatElapsedMs = checkpoint?.heartbeatElapsedMs ?: 0L,
+            heartbeatBootCount = checkpoint?.lastSeenBootCount ?: -1,
+            nowElapsedMs = nowElapsed,
+            currentBootCount = boot,
+        )
+
+        var totalMs = 0L
+        var totalScrolls = 0
+        var totalGapMs = 0L
+
+        val cards = apps.map { app ->
+            val row = usages[app.packageName]
+            val liveSeg = if (live.activeSupportedPackage == app.packageName && live.liveSegmentStartElapsed > 0L) {
+                (nowElapsed - live.liveSegmentStartElapsed).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val liveScroll = live.liveScrollCounts[app.packageName] ?: 0
+            val usedMs = EffectiveUsageCalculator.liveUsedMs(row, liveSeg)
+            val scrollCount = (row?.scrollCount ?: 0) + liveScroll
+            totalGapMs += row?.trackingGapMs ?: 0L
+            totalMs += usedMs
+
+            val rel = settings.perAppReliability[app.packageName]
+                ?: AppCatalog.findByPackage(app.packageName)?.defaultReliability
+                ?: ScrollReliability.GOOD
+            val mode = CalibrationClassifier.resolveCountingMode(
+                settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO,
+                rel,
+            )
+            if (mode != CountingMode.TIME_ONLY) {
+                totalScrolls += scrollCount
+            }
+
+            val lockState = locks[app.packageName]
+            val isLocked = LimitEvaluator.isLocked(
+                app = app,
+                usage = row,
+                liveSegmentMs = liveSeg,
+                liveScrolls = liveScroll,
+                lockState = lockState,
+                nowElapsedMs = nowElapsed,
+                currentBootCount = boot,
+                observeOnly = observeOnly,
+                effectiveCountingMode = mode,
+            )
+            val remUnlock = LimitEvaluator.remainingUnlockMs(lockState, nowElapsed, boot)
+            val unlockMin = remUnlock?.let { ((it + 59_999L) / 60_000L).toInt().coerceAtLeast(1) }
+
+            AppDashboardCard(
+                packageName = app.packageName,
+                label = app.label,
+                enabled = app.enabled,
+                usedMs = usedMs,
+                timeLimitMin = app.timeLimitMin,
+                scrollCount = scrollCount,
+                scrollLimit = app.scrollLimit,
+                countingMode = mode,
+                reliability = rel,
+                isLocked = isLocked,
+                unlockMinutesRemaining = unlockMin,
+                observeOnly = observeOnly,
+            )
+        }
+
+        DashboardUiState(
+            effectiveDate = effDate,
+            healthState = health,
+            dualServiceDebugWarning = debugWarningProvider.getDualServiceWarning(),
+            clockStatus = live.clockStatus,
+            notificationsAllowed = notificationHelper.areNotificationsAllowed(),
+            usageAccessGranted = usageBootstrapHintReader.hasUsageAccessPermission(),
+            keepAliveUnavailable = live.keepAliveUnavailable,
+            deviceSecure = DeviceAuthHelper.isDeviceSecure(context),
+            trackingGapMinutesToday = totalGapMs / 60_000L,
+            observeOnly = observeOnly,
+            baselineDayNumber = baselineDay,
+            limitsStartDate = limitsStartDate,
+            totalUsedMsToday = totalMs,
+            totalScrollsToday = totalScrolls,
+            inAppAlerts = live.inAppAlerts,
+            appCards = cards,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), DashboardUiState())
+
+    fun refresh() {
+        refreshTick.value += 1
+    }
+
+    fun startEnforcingNow() {
+        viewModelScope.launch {
+            maintenanceRepository.startEnforcingNow()
+            trackingEngine.onLimitsOrSettingsChanged()
+        }
+    }
+
+    fun createInAppUnlockNonce(packageName: String): String =
+        trackingEngine.unlockTokenManager.createToken(packageName).nonce
+
+    fun snoozeBreakReminder() {
+        trackingEngine.snoozeBreakReminder()
+    }
+
+    fun dismissAlert(id: String) {
+        trackingEngine.dismissInAppAlert(id)
+    }
+
+    private fun isRealAccessibilityEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ) ?: return false
+        val expectedShort = ComponentName(context.packageName, ScrollixAccessibilityService::class.java.name).flattenToShortString()
+        val expectedFull = ComponentName(context.packageName, ScrollixAccessibilityService::class.java.name).flattenToString()
+        return enabled.split(':').any { it.trim() == expectedShort || it.trim() == expectedFull }
+    }
+}
