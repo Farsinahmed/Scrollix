@@ -124,13 +124,13 @@ fun SpikeScreen(launchedFromOverlay: Boolean) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 enabled = uiState.serviceConnected,
-                                onClick = { SpikeBridge.triggerOverlayFromUi(3_000L) },
+                                onClick = { SpikeAccessibilityService.instance?.showOverlayDelayed(3_000L) },
                             ) {
                                 Text("Overlay in 3s")
                             }
                             OutlinedButton(
                                 enabled = uiState.serviceConnected,
-                                onClick = { SpikeBridge.triggerOverlayFromUi(0L) },
+                                onClick = { SpikeAccessibilityService.instance?.showOverlayNow() },
                             ) {
                                 Text("Show Now")
                             }

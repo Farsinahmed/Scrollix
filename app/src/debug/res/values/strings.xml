@@ -1,0 +1,4 @@
+<resources>
+    <string name="spike_accessibility_service_label">Scrollix Spike (debug only)</string>
+    <string name="spike_accessibility_service_description">Debug-only diagnostic service for validating scroll events and delta fields on real devices.</string>
+</resources>

@@ -1,5 +1,7 @@
 # Scrollix Device Spike Results
 
+**Spike results pending**
+
 Fill this template after running `docs/SPIKE_INSTRUCTIONS.md` on a physical device.
 Findings map directly to `AppCatalog.orderedApps[*].defaultThresholdConfig` (`ScrollThresholdConfig`) and `defaultReliability` in `core/model/src/main/kotlin/com/scrollix/core/model/AppCatalog.kt` with no code changes elsewhere.
 

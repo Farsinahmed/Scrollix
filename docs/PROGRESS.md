@@ -36,5 +36,12 @@ This file tracks milestone execution so work can resume cleanly across sessions 
 - **Next step**: Implement `:core:data` (Milestone 4).
 
 ## Milestone 4 — Data & Repository Layer (`:core:data`)
+- **Status**: done
+- **Commit**: `ee86324`
+- **Tests run & result**: `./gradlew :core:model:test :core:domain:test :core:database:testDebugUnitTest :core:data:testDebugUnitTest assembleDebug` — PASSED (`UsageRepositoryTransactionTest`, `MaintenanceAndExportTest`).
+- **Decisions**: Added `kotlin.serialization` plugin to `:core:data`; `FlushCheckpoint` stored in Room for single-transaction atomic flushes; `DataExportManager` writes solely to `cacheDir/exports`.
+- **Next step**: Execute Milestone 5a (build configuration, manifest, `DebugWarningProvider`, and manifest/source-scan tests).
+
+## Milestone 5a — Build Config, Manifest & Hygiene Tests
 - **Status**: in_progress
-- **Next step**: Build `SettingsDataStore`, atomic flush transactions, `LockRepository`, `MaintenanceRepository` with `Mutex`, `DataExportManager`, and Robolectric repository tests.
+- **Next step**: Read `docs/SPIKE_RESULTS.md`, configure debug/release coexistence + R8 + signing fallback, separate `SpikeAccessibilityService`, implement `DebugWarningProvider`, and run Milestone 5a tests.

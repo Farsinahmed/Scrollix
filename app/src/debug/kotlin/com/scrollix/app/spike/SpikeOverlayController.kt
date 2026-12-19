@@ -12,7 +12,6 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.scrollix.app.MainActivity
 
 class SpikeOverlayController(
     private val service: AccessibilityService,
@@ -70,9 +69,9 @@ class SpikeOverlayController(
             minimumWidth = minTouchPx
             setOnClickListener {
                 hide()
-                val launchIntent = Intent(service, MainActivity::class.java).apply {
+                val launchIntent = Intent(service, DebugSpikeActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    putExtra(MainActivity.EXTRA_FROM_SPIKE_OVERLAY, true)
+                    putExtra(DebugSpikeActivity.EXTRA_FROM_SPIKE_OVERLAY, true)
                 }
                 service.startActivity(launchIntent)
             }
