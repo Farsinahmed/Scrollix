@@ -6,6 +6,7 @@ import android.provider.Settings
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.scrollix.app.notification.NotificationHelper
+import com.scrollix.app.overlay.EdgeHandleGestureAction
 import com.scrollix.app.overlay.FloatingShortcutSnapper
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingHost
@@ -74,22 +75,87 @@ class FloatingShortcutTest {
     }
 
     @Test
-    fun `edgeSnapperSnapsToNearestScreenEdge`() {
+    fun `edgeSnapperSnapsToNearestScreenEdgeAndClassifiesHandleGestures`() {
         val leftX = FloatingShortcutSnapper.computeSnapTargetX(
             currentX = 200,
-            badgeWidthPx = 120,
+            badgeWidthPx = 60,
             screenWidthPx = 1080,
-            marginPx = 24,
+            marginPx = 0,
         )
-        assertEquals(24, leftX)
+        assertEquals(0, leftX)
 
         val rightX = FloatingShortcutSnapper.computeSnapTargetX(
             currentX = 680,
-            badgeWidthPx = 120,
+            badgeWidthPx = 60,
             screenWidthPx = 1080,
-            marginPx = 24,
+            marginPx = 0,
         )
-        assertEquals(1080 - 120 - 24, rightX)
+        assertEquals(1080 - 60, rightX)
+
+        // Tap opens popup
+        assertEquals(
+            EdgeHandleGestureAction.EXPAND_POPUP,
+            FloatingShortcutSnapper.classifyGestureAction(
+                dx = 5,
+                dy = 4,
+                touchSlop = 16,
+                inwardSwipeThresholdPx = 75,
+                startedOnRightEdge = true,
+                crossEdgeFlipThresholdPx = 486,
+            ),
+        )
+
+        // Inward pull from right edge opens popup
+        assertEquals(
+            EdgeHandleGestureAction.EXPAND_POPUP,
+            FloatingShortcutSnapper.classifyGestureAction(
+                dx = -110,
+                dy = 10,
+                touchSlop = 16,
+                inwardSwipeThresholdPx = 75,
+                startedOnRightEdge = true,
+                crossEdgeFlipThresholdPx = 486,
+            ),
+        )
+
+        // Inward pull from left edge opens popup
+        assertEquals(
+            EdgeHandleGestureAction.EXPAND_POPUP,
+            FloatingShortcutSnapper.classifyGestureAction(
+                dx = 110,
+                dy = -10,
+                touchSlop = 16,
+                inwardSwipeThresholdPx = 75,
+                startedOnRightEdge = false,
+                crossEdgeFlipThresholdPx = 486,
+            ),
+        )
+
+        // Vertical reposition drag snaps back to edge
+        assertEquals(
+            EdgeHandleGestureAction.SNAP_TO_EDGE,
+            FloatingShortcutSnapper.classifyGestureAction(
+                dx = -12,
+                dy = 240,
+                touchSlop = 16,
+                inwardSwipeThresholdPx = 75,
+                startedOnRightEdge = true,
+                crossEdgeFlipThresholdPx = 486,
+            ),
+        )
+
+        // Cross-screen drag docks on opposite edge
+        assertEquals(
+            EdgeHandleGestureAction.SNAP_TO_EDGE,
+            FloatingShortcutSnapper.classifyGestureAction(
+                dx = -700,
+                dy = 0,
+                touchSlop = 16,
+                inwardSwipeThresholdPx = 75,
+                startedOnRightEdge = true,
+                crossEdgeFlipThresholdPx = 486,
+            ),
+        )
     }
 
     @Test

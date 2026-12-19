@@ -118,7 +118,7 @@ fun SettingsScreen(
             title = { Text("Enable Accessibility for Shortcut") },
             text = {
                 Text(
-                    "Scrollix displays the floating quick-usage badge safely via Android Accessibility without requiring Display Over Other Apps permission. Enable Scrollix Accessibility to activate it automatically when you return.",
+                    "Scrollix displays the slim edge handle safely via Android Accessibility without requiring Display Over Other Apps permission. Enable Scrollix Accessibility to activate it automatically when you return.",
                 )
             },
             confirmButton = {
@@ -268,14 +268,14 @@ fun SettingsScreen(
                             color = ScrollixColors.InkDark,
                         )
                         Text(
-                            text = "Show a draggable floating Scrollix badge over other apps to inspect live limits.",
+                            text = "Show a slim edge handle docked on the screen side to check live limits.",
                             style = MaterialTheme.typography.bodySmall,
                             color = ScrollixColors.InkMuted,
                         )
                         Text(
                             text = when {
-                                state.settings.floatingShortcutEnabled && state.accessibilityEnabled -> "Active across apps"
-                                state.settings.floatingShortcutEnabled && !state.accessibilityEnabled -> "Turn on Accessibility to display badge"
+                                state.settings.floatingShortcutEnabled && state.accessibilityEnabled -> "Active on screen edge"
+                                state.settings.floatingShortcutEnabled && !state.accessibilityEnabled -> "Turn on Accessibility to display handle"
                                 else -> "Off"
                             },
                             style = MaterialTheme.typography.labelSmall,

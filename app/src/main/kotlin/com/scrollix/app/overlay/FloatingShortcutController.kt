@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -17,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -29,6 +31,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import com.scrollix.app.MainActivity
 import com.scrollix.app.R
 import com.scrollix.app.tracking.QuickUsageAppItem
@@ -38,22 +42,49 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+enum class EdgeHandleGestureAction {
+    EXPAND_POPUP,
+    SNAP_TO_EDGE,
+}
+
 object FloatingShortcutSnapper {
     fun computeSnapTargetX(
         currentX: Int,
         badgeWidthPx: Int,
         screenWidthPx: Int,
-        marginPx: Int,
+        marginPx: Int = 0,
     ): Int {
         val maxLeft = (screenWidthPx - badgeWidthPx - marginPx).coerceAtLeast(marginPx)
         val badgeCenter = currentX + badgeWidthPx / 2
         return if (badgeCenter <= screenWidthPx / 2) marginPx else maxLeft
     }
+
+    fun classifyGestureAction(
+        dx: Int,
+        dy: Int,
+        touchSlop: Int,
+        inwardSwipeThresholdPx: Int,
+        startedOnRightEdge: Boolean,
+        crossEdgeFlipThresholdPx: Int,
+    ): EdgeHandleGestureAction {
+        if (abs(dx) <= touchSlop && abs(dy) <= touchSlop) {
+            return EdgeHandleGestureAction.EXPAND_POPUP
+        }
+        val inwardDistance = if (startedOnRightEdge) -dx else dx
+        val isCleanInwardSwipe = inwardDistance in inwardSwipeThresholdPx until crossEdgeFlipThresholdPx &&
+            abs(dy) <= inwardSwipeThresholdPx
+        return if (isCleanInwardSwipe) {
+            EdgeHandleGestureAction.EXPAND_POPUP
+        } else {
+            EdgeHandleGestureAction.SNAP_TO_EDGE
+        }
+    }
 }
 
 /**
- * Renders an always-accessible draggable + edge-snapping Scrollix floating badge and a quick-usage
- * summary popup using TYPE_ACCESSIBILITY_OVERLAY (zero SYSTEM_ALERT_WINDOW permission required).
+ * Renders a minimal, semi-translucent Samsung Edge Panel-style docked handle along the left or
+ * right screen edge, expanding on tap or inward swipe into the Quick Usage panel via
+ * TYPE_ACCESSIBILITY_OVERLAY (zero SYSTEM_ALERT_WINDOW permission required).
  */
 class FloatingShortcutController(
     private val service: AccessibilityService,
@@ -63,9 +94,9 @@ class FloatingShortcutController(
     private val windowManager = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var badgeView: View? = null
-    private var badgeParams: WindowManager.LayoutParams? = null
-    private var badgeTimeText: TextView? = null
+    private var edgeHandleContainer: FrameLayout? = null
+    private var edgeHandleTab: FrameLayout? = null
+    private var edgeHandleParams: WindowManager.LayoutParams? = null
     private var snapAnimator: ValueAnimator? = null
 
     private var popupScrimView: FrameLayout? = null
@@ -83,7 +114,7 @@ class FloatingShortcutController(
     private var snapToRightEdge: Boolean = true
     private var savedYFraction: Float = 0.42f
 
-    fun isBadgeVisible(): Boolean = badgeView != null
+    fun isHandleVisible(): Boolean = edgeHandleContainer != null
     fun isPopupVisible(): Boolean = popupScrimView != null
 
     fun setState(enabled: Boolean, suppressed: Boolean) {
@@ -93,13 +124,12 @@ class FloatingShortcutController(
             hideAll()
             return
         }
-        ensureBadgeAttached()
+        ensureEdgeHandleAttached()
         refreshSnapshotAsync()
     }
 
     fun updateSnapshot(snapshot: QuickUsageSnapshot) {
         latestSnapshot = snapshot
-        badgeTimeText?.text = formatCompactMinutes(snapshot.totalUsedMsToday)
         if (popupScrimView != null) {
             renderPopupContent(snapshot)
         }
@@ -107,7 +137,7 @@ class FloatingShortcutController(
 
     fun refreshIfVisible() {
         if (!isEnabled || suppressedByFocusOrScreen) return
-        if (badgeView != null || popupScrimView != null) {
+        if (popupScrimView != null) {
             refreshSnapshotAsync()
         }
     }
@@ -121,7 +151,7 @@ class FloatingShortcutController(
             runCatching { windowManager.removeViewImmediate(scrim) }
         }
         if (isEnabled && !suppressedByFocusOrScreen) {
-            ensureBadgeAttached()
+            ensureEdgeHandleAttached()
         }
     }
 
@@ -136,12 +166,12 @@ class FloatingShortcutController(
             runCatching { windowManager.removeViewImmediate(scrim) }
         }
 
-        val badge = badgeView
-        badgeView = null
-        badgeParams = null
-        badgeTimeText = null
-        if (badge != null) {
-            runCatching { windowManager.removeViewImmediate(badge) }
+        val handle = edgeHandleContainer
+        edgeHandleContainer = null
+        edgeHandleTab = null
+        edgeHandleParams = null
+        if (handle != null) {
+            runCatching { windowManager.removeViewImmediate(handle) }
         }
     }
 
@@ -152,7 +182,7 @@ class FloatingShortcutController(
         if (wasPopupOpen) {
             showPopup()
         } else {
-            ensureBadgeAttached()
+            ensureEdgeHandleAttached()
         }
     }
 
@@ -164,76 +194,54 @@ class FloatingShortcutController(
         }
     }
 
-    private fun ensureBadgeAttached() {
-        if (badgeView != null || popupScrimView != null) return
+    private fun ensureEdgeHandleAttached() {
+        if (edgeHandleContainer != null || popupScrimView != null) return
         val dm = uiContext.resources.displayMetrics
-        val badgeWidth = dp(58)
-        val badgeHeight = dp(68)
-        val margin = dp(10)
+        val hitWidth = dp(22)
+        val tabWidth = dp(10)
+        val handleHeight = dp(76)
 
-        val root = LinearLayout(uiContext).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            contentDescription = "Scrollix quick usage shortcut"
+        val container = FrameLayout(uiContext).apply {
+            contentDescription = "Scrollix quick usage handle"
             isClickable = true
-            isFocusable = true
-        }
-
-        val circleSize = dp(52)
-        val circleHolder = FrameLayout(uiContext).apply {
-            layoutParams = LinearLayout.LayoutParams(circleSize, circleSize)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(dp(2), COLOR_EMERALD)
+            isFocusable = false
+            alpha = IDLE_HANDLE_ALPHA
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                if (v.width > 0 && v.height > 0) {
+                    v.systemGestureExclusionRects = listOf(Rect(0, 0, v.width, v.height))
+                }
             }
-            elevation = dpF(6)
         }
-        val logo = ImageView(uiContext).apply {
-            setImageResource(R.drawable.scrollix_brand_logo)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            val pad = dp(6)
-            setPadding(pad, pad, pad, pad)
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            )
-        }
-        circleHolder.addView(logo)
 
-        val pillText = TextView(uiContext).apply {
-            text = formatCompactMinutes(latestSnapshot.totalUsedMsToday)
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(7), dp(1), dp(7), dp(2))
+        val tabView = FrameLayout(uiContext).apply {
+            elevation = dpF(4)
+        }
+        val gripView = View(uiContext).apply {
             background = GradientDrawable().apply {
                 setColor(COLOR_EMERALD)
                 cornerRadius = dpF(50)
             }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = -dp(6)
-            }
-            elevation = dpF(7)
+            layoutParams = FrameLayout.LayoutParams(
+                dp(3),
+                dp(28),
+                Gravity.CENTER,
+            )
         }
-
-        root.addView(circleHolder)
-        root.addView(pillText)
+        tabView.addView(gripView)
+        applyDockedTabAppearance(tabView, tabWidth, handleHeight, rightSide = snapToRightEdge)
+        container.addView(tabView)
 
         val startX = if (snapToRightEdge) {
-            (dm.widthPixels - badgeWidth - margin).coerceAtLeast(margin)
+            (dm.widthPixels - hitWidth).coerceAtLeast(0)
         } else {
-            margin
+            0
         }
         val startY = (dm.heightPixels * savedYFraction).roundToInt()
-            .coerceIn(dp(64), (dm.heightPixels - badgeHeight - dp(64)).coerceAtLeast(dp(64)))
+            .coerceIn(dp(64), (dm.heightPixels - handleHeight - dp(64)).coerceAtLeast(dp(64)))
 
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            hitWidth,
+            handleHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -246,22 +254,26 @@ class FloatingShortcutController(
         }
 
         val touchSlop = ViewConfiguration.get(uiContext).scaledTouchSlop
-        root.setOnTouchListener(object : View.OnTouchListener {
+        val inwardSwipePx = dp(28)
+        container.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
             private var initialTouchX = 0f
             private var initialTouchY = 0f
+            private var startedRight = snapToRightEdge
             private var isDragging = false
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
-                val lp = badgeParams ?: return false
+                val lp = edgeHandleParams ?: return false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         snapAnimator?.cancel()
+                        v.alpha = ACTIVE_HANDLE_ALPHA
                         initialX = lp.x
                         initialY = lp.y
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
+                        startedRight = snapToRightEdge
                         isDragging = false
                         return true
                     }
@@ -274,8 +286,8 @@ class FloatingShortcutController(
                         }
                         if (isDragging) {
                             val currentDm = uiContext.resources.displayMetrics
-                            val actualW = max(v.width, badgeWidth)
-                            val actualH = max(v.height, badgeHeight)
+                            val actualW = max(v.width, hitWidth)
+                            val actualH = max(v.height, handleHeight)
                             lp.x = (initialX + dx).coerceIn(0, (currentDm.widthPixels - actualW).coerceAtLeast(0))
                             lp.y = (initialY + dy).coerceIn(dp(32), (currentDm.heightPixels - actualH - dp(32)).coerceAtLeast(dp(32)))
                             runCatching { windowManager.updateViewLayout(v, lp) }
@@ -284,46 +296,88 @@ class FloatingShortcutController(
                     }
 
                     MotionEvent.ACTION_UP -> {
-                        if (!isDragging) {
+                        val dx = (event.rawX - initialTouchX).roundToInt()
+                        val dy = (event.rawY - initialTouchY).roundToInt()
+                        val currentDm = uiContext.resources.displayMetrics
+                        val actualW = max(v.width, hitWidth)
+                        val action = FloatingShortcutSnapper.classifyGestureAction(
+                            dx = dx,
+                            dy = dy,
+                            touchSlop = touchSlop,
+                            inwardSwipeThresholdPx = inwardSwipePx,
+                            startedOnRightEdge = startedRight,
+                            crossEdgeFlipThresholdPx = (currentDm.widthPixels * 0.45f).roundToInt(),
+                        )
+                        v.alpha = IDLE_HANDLE_ALPHA
+                        if (action == EdgeHandleGestureAction.EXPAND_POPUP) {
+                            lp.x = if (startedRight) (currentDm.widthPixels - actualW).coerceAtLeast(0) else 0
                             showPopup()
                         } else {
-                            val currentDm = uiContext.resources.displayMetrics
-                            val actualW = max(v.width, badgeWidth)
                             val targetX = FloatingShortcutSnapper.computeSnapTargetX(
                                 currentX = lp.x,
                                 badgeWidthPx = actualW,
                                 screenWidthPx = currentDm.widthPixels,
-                                marginPx = margin,
+                                marginPx = 0,
                             )
-                            snapToRightEdge = targetX > currentDm.widthPixels / 2
-                            savedYFraction = (lp.y.toFloat() / currentDm.heightPixels.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 0.85f)
+                            val onRight = targetX > currentDm.widthPixels / 2
+                            snapToRightEdge = onRight
+                            savedYFraction = (lp.y.toFloat() / currentDm.heightPixels.coerceAtLeast(1).toFloat())
+                                .coerceIn(0.10f, 0.85f)
+                            applyDockedTabAppearance(tabView, tabWidth, handleHeight, rightSide = onRight)
                             animateSnapX(v, lp, targetX)
                         }
                         return true
                     }
 
-                    MotionEvent.ACTION_CANCEL -> return true
+                    MotionEvent.ACTION_CANCEL -> {
+                        v.alpha = IDLE_HANDLE_ALPHA
+                        return true
+                    }
                 }
                 return false
             }
         })
 
         runCatching {
-            windowManager.addView(root, params)
-            badgeView = root
-            badgeParams = params
-            badgeTimeText = pillText
+            windowManager.addView(container, params)
+            edgeHandleContainer = container
+            edgeHandleTab = tabView
+            edgeHandleParams = params
         }
+    }
+
+    private fun applyDockedTabAppearance(
+        tabView: FrameLayout,
+        tabWidthPx: Int,
+        handleHeightPx: Int,
+        rightSide: Boolean,
+    ) {
+        val radius = dpF(12)
+        val radii = if (rightSide) {
+            floatArrayOf(radius, radius, 0f, 0f, 0f, 0f, radius, radius)
+        } else {
+            floatArrayOf(0f, 0f, radius, radius, radius, radius, 0f, 0f)
+        }
+        tabView.background = GradientDrawable().apply {
+            setColor(Color.argb(235, 248, 253, 250))
+            cornerRadii = radii
+            setStroke(dp(1), Color.argb(200, 0, 168, 107))
+        }
+        tabView.layoutParams = FrameLayout.LayoutParams(
+            tabWidthPx,
+            handleHeightPx,
+            Gravity.CENTER_VERTICAL or if (rightSide) Gravity.END else Gravity.START,
+        )
     }
 
     private fun animateSnapX(view: View, lp: WindowManager.LayoutParams, targetX: Int) {
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(lp.x, targetX).apply {
-            duration = 180L
+            duration = 160L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 lp.x = anim.animatedValue as Int
-                if (badgeView === view) {
+                if (edgeHandleContainer === view) {
                     runCatching { windowManager.updateViewLayout(view, lp) }
                 }
             }
@@ -338,21 +392,47 @@ class FloatingShortcutController(
             return
         }
 
-        // Temporarily remove the small badge so the quick popup stays visually uncluttered.
-        val badge = badgeView
-        badgeView = null
-        badgeParams = null
-        badgeTimeText = null
-        if (badge != null) {
-            runCatching { windowManager.removeViewImmediate(badge) }
+        // Collapse edge handle cleanly while expanded panel is open.
+        val handle = edgeHandleContainer
+        edgeHandleContainer = null
+        edgeHandleTab = null
+        edgeHandleParams = null
+        if (handle != null) {
+            runCatching { windowManager.removeViewImmediate(handle) }
         }
 
         val dm = uiContext.resources.displayMetrics
-        val scrim = FrameLayout(uiContext).apply {
+        val scrim = object : FrameLayout(uiContext) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    hidePopupOnly()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             setBackgroundColor(Color.argb(95, 0, 0, 0))
             isClickable = true
-            isFocusable = false
+            isFocusable = true
+            isFocusableInTouchMode = true
             setOnClickListener { hidePopupOnly() }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val backCallback = OnBackInvokedCallback { hidePopupOnly() }
+            scrim.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        backCallback,
+                    )
+                    v.requestFocus()
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    v.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(backCallback)
+                }
+            })
         }
 
         val maxCardWidth = minOf(dp(348), (dm.widthPixels * 0.90f).roundToInt())
@@ -496,8 +576,7 @@ class FloatingShortcutController(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -506,6 +585,7 @@ class FloatingShortcutController(
 
         runCatching {
             windowManager.addView(scrim, scrimParams)
+            scrim.requestFocus()
             popupScrimView = scrim
             popupRowsContainer = rowsLayout
             popupModePill = modePill
@@ -513,7 +593,7 @@ class FloatingShortcutController(
             refreshSnapshotAsync()
         }.onFailure {
             if (isEnabled && !suppressedByFocusOrScreen) {
-                ensureBadgeAttached()
+                ensureEdgeHandleAttached()
             }
         }
     }
@@ -670,11 +750,6 @@ class FloatingShortcutController(
         hidePopupOnly()
     }
 
-    private fun formatCompactMinutes(ms: Long): String {
-        val min = ms / 60_000L
-        return if (min < 60L) "${min}m" else "${min / 60}h${min % 60}m"
-    }
-
     private fun formatDetailedTime(ms: Long): String {
         val totalSec = ms / 1000L
         val min = totalSec / 60L
@@ -696,6 +771,8 @@ class FloatingShortcutController(
 
     companion object {
         private const val POPUP_OPEN_REQUEST_CODE = 42_101
+        private const val IDLE_HANDLE_ALPHA = 0.78f
+        private const val ACTIVE_HANDLE_ALPHA = 1.0f
         private val COLOR_EMERALD = Color.rgb(0, 168, 107)
         private val COLOR_MINT_SOFT = Color.rgb(230, 247, 240)
         private val COLOR_BORDER_MINT = Color.rgb(209, 250, 229)
