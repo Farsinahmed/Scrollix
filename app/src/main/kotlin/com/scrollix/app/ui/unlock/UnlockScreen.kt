@@ -3,22 +3,23 @@ package com.scrollix.app.ui.unlock
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -29,6 +30,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -37,10 +39,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.scrollix.app.ui.auth.DeviceAuthHelper
+import com.scrollix.app.ui.components.AppBrandIcon
+import com.scrollix.app.ui.components.FocusShieldSticker
+import com.scrollix.app.ui.components.ScrollixBrandTopBar
+import com.scrollix.app.ui.theme.ScrollixColors
 import com.scrollix.core.model.UnlockFlowState
 import com.scrollix.core.model.UnlockReasonType
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UnlockScreen(
     viewModel: UnlockViewModel,
@@ -79,7 +84,13 @@ fun UnlockScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Unlock ${state.appLabel}") }) },
+        containerColor = ScrollixColors.CrispBackground,
+        topBar = {
+            ScrollixBrandTopBar(
+                title = "Unlock ${state.appLabel}",
+                subtitle = "Mindful Unlock Check",
+            )
+        },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -88,11 +99,24 @@ fun UnlockScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(state.appLabel, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("Today's time: ${state.usedMinutesToday} min")
-                    Text("Today's scrolls: ${state.scrollsToday} scrolls (approx.)")
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    AppBrandIcon(packageName = state.packageName, size = 48.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(state.appLabel, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ScrollixColors.InkDark)
+                        Text("Today's time: ${state.usedMinutesToday} min", color = ScrollixColors.InkDark)
+                        Text("Today's scrolls: ${state.scrollsToday} scrolls (approx.)", color = ScrollixColors.InkMuted)
+                    }
+                    FocusShieldSticker(size = 42.dp)
                 }
             }
 

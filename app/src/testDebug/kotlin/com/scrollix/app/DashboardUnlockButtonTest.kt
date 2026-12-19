@@ -1,8 +1,12 @@
 package com.scrollix.app
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import com.scrollix.app.ui.dashboard.AppCard
 import com.scrollix.app.ui.dashboard.AppDashboardCard
 import com.scrollix.app.ui.theme.ScrollixTheme
@@ -43,7 +47,9 @@ class DashboardUnlockButtonTest {
 
         composeRule.setContent {
             ScrollixTheme {
-                androidx.compose.foundation.layout.Column {
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
                     AppCard(card = lockedCard, onUnlockClick = {})
                     AppCard(card = observeCard, onUnlockClick = {})
                     AppCard(card = activeCard, onUnlockClick = {})
@@ -52,7 +58,7 @@ class DashboardUnlockButtonTest {
         }
 
         composeRule.onNodeWithText("Unlock").assertIsDisplayed()
-        composeRule.onNodeWithText("Observe-only · GOOD").assertIsDisplayed()
-        composeRule.onNodeWithText("Active · GOOD").assertIsDisplayed()
+        composeRule.onNodeWithText("Observe-only").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Active").performScrollTo().assertIsDisplayed()
     }
 }

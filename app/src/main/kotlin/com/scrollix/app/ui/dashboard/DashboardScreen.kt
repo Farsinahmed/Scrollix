@@ -2,26 +2,29 @@ package com.scrollix.app.ui.dashboard
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -31,6 +34,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,11 +43,18 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.scrollix.app.ui.components.AppBrandIcon
+import com.scrollix.app.ui.components.BreakTimeCupSticker
+import com.scrollix.app.ui.components.CircularLimitRing
+import com.scrollix.app.ui.components.MindfulClockLeafSticker
+import com.scrollix.app.ui.components.ScrollixBrandTopBar
+import com.scrollix.app.ui.components.WellDoneSproutSticker
+import com.scrollix.app.ui.theme.ScrollixColors
 import com.scrollix.core.model.ClockStatus
 import com.scrollix.core.model.CountingMode
 import com.scrollix.core.model.TrackingHealthState
+import kotlin.math.max
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     onOpenUnlockWithNonce: (String) -> Unit,
@@ -88,28 +100,21 @@ fun DashboardScreen(
     }
 
     Scaffold(
+        containerColor = ScrollixColors.CrispBackground,
         topBar = {
-            TopAppBar(title = { Text("Scrollix") })
+            ScrollixBrandTopBar(
+                title = "Scrollix",
+                subtitle = if (state.observeOnly) "Baseline Observation" else "Focus Guard Active",
+            )
         },
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            state.dualServiceDebugWarning?.let { warning ->
-                item {
-                    WarningBanner(
-                        title = "Debug Service Warning",
-                        body = warning,
-                        actionLabel = "Accessibility Settings",
-                        onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                    )
-                }
-            }
-
             when (state.healthState) {
                 TrackingHealthState.SERVICE_DISABLED -> item {
                     WarningBanner(
@@ -121,8 +126,8 @@ fun DashboardScreen(
                 }
                 TrackingHealthState.SERVICE_NOT_RUNNING -> item {
                     WarningBanner(
-                        title = "Tracking stopped by system",
-                        body = "Scrollix is enabled in Accessibility, but the service heartbeat is stale. Set battery usage to Unrestricted.",
+                        title = "Tracking paused by battery manager",
+                        body = "Set battery usage to Unrestricted so Scrollix stays active in the background.",
                         actionLabel = "Battery Settings",
                         onAction = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
                     )
@@ -134,7 +139,7 @@ fun DashboardScreen(
                 item {
                     WarningBanner(
                         title = "Device lock screen removed",
-                        body = "Unlocking locked apps requires a phone PIN, pattern, password, or biometric.",
+                        body = "Unlocking locked apps requires your phone PIN, pattern, password, or biometric.",
                         actionLabel = "Security Settings",
                         onAction = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
                     )
@@ -145,7 +150,7 @@ fun DashboardScreen(
                 item {
                     WarningBanner(
                         title = "Clock change detected",
-                        body = "Date/time changed. Scrollix is using its internal timer.",
+                        body = "Date or time changed. Scrollix is using its internal timer.",
                         actionLabel = "Re-sync date tracking",
                         onAction = onOpenSettings,
                     )
@@ -156,7 +161,7 @@ fun DashboardScreen(
                 item {
                     WarningBanner(
                         title = "Notifications disabled",
-                        body = "Enable notifications for 50/80/90/100% warnings, break reminders, and fallback unlock alerts. Alerts will show here meanwhile.",
+                        body = "Allow notifications for heads-up usage warnings and break reminders.",
                         actionLabel = "Notification Settings",
                         onAction = {
                             context.startActivity(
@@ -171,20 +176,33 @@ fun DashboardScreen(
 
             items(state.inAppAlerts, key = { it.id }) { alert ->
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    colors = CardDefaults.cardColors(containerColor = ScrollixColors.MintSoft),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, ScrollixColors.BorderMint),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(alert.title, fontWeight = FontWeight.SemiBold)
-                        Text(alert.body, style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (alert.isBreakReminder) {
-                                OutlinedButton(onClick = { viewModel.snoozeBreakReminder() }) {
-                                    Text("Snooze 10m")
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (alert.isBreakReminder) {
+                            BreakTimeCupSticker(size = 42.dp)
+                        } else {
+                            MindfulClockLeafSticker(size = 42.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(alert.title, fontWeight = FontWeight.Bold, color = ScrollixColors.InkDark)
+                            Text(alert.body, style = MaterialTheme.typography.bodySmall, color = ScrollixColors.InkMuted)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (alert.isBreakReminder) {
+                                    OutlinedButton(onClick = { viewModel.snoozeBreakReminder() }) {
+                                        Text("Snooze 10m")
+                                    }
                                 }
-                            }
-                            TextButton(onClick = { viewModel.dismissAlert(alert.id) }) {
-                                Text("Dismiss")
+                                TextButton(onClick = { viewModel.dismissAlert(alert.id) }) {
+                                    Text("Dismiss")
+                                }
                             }
                         }
                     }
@@ -193,11 +211,17 @@ fun DashboardScreen(
 
             if (state.trackingGapMinutesToday >= 5L) {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(
-                            text = "Tracking was off for ${state.trackingGapMinutesToday} min today",
+                            text = "Tracking was paused for ${state.trackingGapMinutesToday} min today",
                             modifier = Modifier.padding(12.dp),
                             style = MaterialTheme.typography.bodyMedium,
+                            color = ScrollixColors.InkMuted,
                         )
                     }
                 }
@@ -206,16 +230,33 @@ fun DashboardScreen(
             if (state.observeOnly) {
                 item {
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        colors = CardDefaults.cardColors(containerColor = ScrollixColors.MintSoft),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, ScrollixColors.BorderMint),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Collecting baseline: day ${state.baselineDayNumber} of 7", fontWeight = FontWeight.Bold)
-                            if (state.limitsStartDate.isNotBlank()) {
-                                Text("Limits start on ${state.limitsStartDate} (observe-only mode active).")
-                            }
-                            OutlinedButton(onClick = { showEnforceDialog = true }) {
-                                Text("Start enforcing now")
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            MindfulClockLeafSticker(size = 46.dp)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Collecting baseline: day ${state.baselineDayNumber} of 7",
+                                    fontWeight = FontWeight.Bold,
+                                    color = ScrollixColors.InkDark,
+                                )
+                                if (state.limitsStartDate.isNotBlank()) {
+                                    Text(
+                                        text = "Limits start on ${state.limitsStartDate} (observe-only mode active).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ScrollixColors.InkMuted,
+                                    )
+                                }
+                                OutlinedButton(onClick = { showEnforceDialog = true }) {
+                                    Text("Start enforcing now")
+                                }
                             }
                         }
                     }
@@ -223,20 +264,40 @@ fun DashboardScreen(
             }
 
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Today (${state.effectiveDate})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("Total time: ${formatMinutes(state.totalUsedMsToday)}")
-                        Text("Total scrolls: ${state.totalScrollsToday} scrolls (approx.)")
-                        Text(
-                            text = "Time accuracy: ${if (state.usageAccessGranted) "enhanced" else "standard"}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (state.keepAliveUnavailable) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        WellDoneSproutSticker(size = 50.dp)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Background keep-alive unavailable",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
+                                text = "Today (${state.effectiveDate})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ScrollixColors.InkDark,
+                            )
+                            Text(
+                                text = "Total time: ${formatMinutes(state.totalUsedMsToday)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ScrollixColors.InkDark,
+                            )
+                            Text(
+                                text = "Total scrolls: ${state.totalScrollsToday} scrolls (approx.)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ScrollixColors.InkMuted,
+                            )
+                            Text(
+                                text = if (state.usageAccessGranted) "Enhanced usage accuracy active" else "Standard usage tracking",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ScrollixColors.EmeraldPrimary,
                             )
                         }
                     }
@@ -252,6 +313,8 @@ fun DashboardScreen(
                     },
                 )
             }
+
+            item { Spacer(modifier = Modifier.height(8.dp)) }
         }
     }
 }
@@ -265,9 +328,10 @@ private fun WarningBanner(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
             Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
             OutlinedButton(onClick = onAction) {
@@ -282,45 +346,113 @@ internal fun AppCard(
     card: AppDashboardCard,
     onUnlockClick: () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val timeLimitMs = (card.timeLimitMin * 60_000L).coerceAtLeast(1L)
+    val timeProgress = (card.usedMs.toFloat() / timeLimitMs.toFloat()).coerceIn(0f, 1f)
+    val scrollProgress = if (card.countingMode == CountingMode.TIME_ONLY) {
+        0f
+    } else {
+        (card.scrollCount.toFloat() / card.scrollLimit.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    }
+    val peakProgress = max(timeProgress, scrollProgress)
+
+    val badge = when {
+        !card.enabled -> "Paused"
+        card.observeOnly -> "Observe-only"
+        card.isLocked -> "Locked"
+        card.unlockMinutesRemaining != null -> "Unlocked (${card.unlockMinutesRemaining}m left)"
+        else -> "Active"
+    }
+    val badgeColor = if (card.isLocked) ScrollixColors.AlertRed else ScrollixColors.EmeraldPrimary
+    val badgeBg = if (card.isLocked) ScrollixColors.AlertSoft else ScrollixColors.MintSoft
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(1.dp, if (card.isLocked) Color(0xFFF5C2C2) else ScrollixColors.BorderMint),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(card.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                val badge = when {
-                    !card.enabled -> "Paused"
-                    card.observeOnly -> "Observe-only"
-                    card.isLocked -> "Locked"
-                    card.unlockMinutesRemaining != null -> "Unlocked (${card.unlockMinutesRemaining}m left)"
-                    else -> "Active"
+                AppBrandIcon(packageName = card.packageName, size = 42.dp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = card.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = ScrollixColors.InkDark,
+                    )
+                    Surface(color = badgeBg, shape = RoundedCornerShape(50)) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                        )
+                    }
                 }
-                Text(
-                    text = "$badge · ${card.reliability.name}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (card.isLocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                CircularLimitRing(
+                    progress = peakProgress,
+                    centerText = "${(peakProgress * 100).toInt().coerceIn(0, 100)}%",
+                    size = 46.dp,
+                    isAlert = card.isLocked,
                 )
             }
 
-            val timeLimitMs = (card.timeLimitMin * 60_000L).coerceAtLeast(1L)
-            val timeProgress = (card.usedMs.toFloat() / timeLimitMs.toFloat()).coerceIn(0f, 1f)
-            Text("Time: ${formatMinutes(card.usedMs)} / ${card.timeLimitMin} min")
-            LinearProgressIndicator(progress = { timeProgress }, modifier = Modifier.fillMaxWidth())
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Time: ${formatMinutes(card.usedMs)} / ${card.timeLimitMin} min",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ScrollixColors.InkDark,
+                )
+                LinearProgressIndicator(
+                    progress = { timeProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = if (timeProgress >= 1f) ScrollixColors.AlertRed else ScrollixColors.EmeraldPrimary,
+                    trackColor = ScrollixColors.MintSoft,
+                )
+            }
 
             if (card.countingMode == CountingMode.TIME_ONLY) {
-                Text("Scroll count: not available for this app", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    text = "Scroll count: not available for this app",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ScrollixColors.InkMuted,
+                )
             } else {
-                val scrollLimit = card.scrollLimit.coerceAtLeast(1)
-                val scrollProgress = (card.scrollCount.toFloat() / scrollLimit.toFloat()).coerceIn(0f, 1f)
-                Text("Scrolls: ${card.scrollCount} / ${card.scrollLimit} scrolls (approx.)")
-                LinearProgressIndicator(progress = { scrollProgress }, modifier = Modifier.fillMaxWidth())
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Scrolls: ${card.scrollCount} / ${card.scrollLimit} scrolls (approx.)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ScrollixColors.InkDark,
+                    )
+                    LinearProgressIndicator(
+                        progress = { scrollProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = if (scrollProgress >= 1f) ScrollixColors.AlertRed else ScrollixColors.MintAccent,
+                        trackColor = ScrollixColors.MintSoft,
+                    )
+                }
             }
 
             // Strategy 3: Dashboard Unlock button shown ONLY when derived lock state is locked and not observe-only.
             if (card.isLocked && !card.observeOnly) {
-                Button(onClick = onUnlockClick, modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onUnlockClick,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text("Unlock")
                 }
             }

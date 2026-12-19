@@ -2,28 +2,30 @@ package com.scrollix.app.ui.settings
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,7 +34,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -40,14 +44,15 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.scrollix.app.ui.auth.DeviceAuthHelper
+import com.scrollix.app.ui.components.FocusShieldSticker
+import com.scrollix.app.ui.components.MindfulClockLeafSticker
+import com.scrollix.app.ui.components.ScrollixBrandTopBar
+import com.scrollix.app.ui.components.WellDoneSproutSticker
+import com.scrollix.app.ui.theme.ScrollixColors
 import com.scrollix.core.data.export.ExportFormat
-import com.scrollix.core.model.AppCatalog
-import com.scrollix.core.model.CountingMode
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    onOpenDebug: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -75,8 +80,8 @@ fun SettingsScreen(
         if (pendingCallback != null && activity != null) {
             DeviceAuthHelper.authenticate(
                 activity = activity,
-                title = "Confirm Protected Setting",
-                subtitle = "Authenticate to apply protected changes.",
+                title = "Confirm Settings Change",
+                subtitle = "Authenticate with your screen lock to apply protected changes.",
                 onSuccess = { pendingCallback() },
                 onFailed = {},
                 onCancelled = { viewModel.clearAuthRequest() },
@@ -89,7 +94,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { viewModel.dismissBlocked() },
             title = { Text("Screen Lock Required") },
-            text = { Text("Set a PIN, pattern, password, or biometric in Android Settings to perform protected actions.") },
+            text = { Text("Set a PIN, pattern, password, or biometric in Android Settings to change protected preferences.") },
             confirmButton = {
                 Button(onClick = {
                     viewModel.dismissBlocked()
@@ -103,8 +108,8 @@ fun SettingsScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete all local data?") },
-            text = { Text("This deletes all usage history, sessions, baselines, reports, and unlock reasons.") },
+            title = { Text("Delete all app data?") },
+            text = { Text("This deletes your local usage history, sessions, baselines, reports, and unlock reasons.") },
             confirmButton = {
                 Button(onClick = {
                     showDeleteConfirm = false
@@ -119,7 +124,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showEnforceConfirm = false },
             title = { Text("Start enforcing now?") },
-            text = { Text("Permanently exits observe-only baseline mode for this install.") },
+            text = { Text("Permanently switches from baseline observation to active limit enforcement for this install.") },
             confirmButton = {
                 Button(onClick = {
                     showEnforceConfirm = false
@@ -131,127 +136,170 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Settings") }) },
+        containerColor = ScrollixColors.CrispBackground,
+        topBar = {
+            ScrollixBrandTopBar(
+                title = "Settings",
+                subtitle = "Preferences & Data Privacy",
+            )
+        },
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             state.statusMessage?.let { msg ->
-                Text(msg, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = ScrollixColors.MintSoft),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        WellDoneSproutSticker(size = 30.dp)
+                        Text(
+                            text = msg,
+                            color = ScrollixColors.EmeraldPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
 
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Timers & Warnings", fontWeight = FontWeight.Bold)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        MindfulClockLeafSticker(size = 38.dp)
+                        Column {
+                            Text(
+                                text = "Timers & Warnings",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ScrollixColors.InkDark,
+                            )
+                            Text(
+                                text = "Customize unlock windows and break nudges",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ScrollixColors.InkMuted,
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = unlockText,
-                        onValueChange = { unlockText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Unlock duration (minutes, gated)") },
+                        onValueChange = { unlockText = it.filter(Char::isDigit) },
+                        label = { Text("Unlock window duration (minutes)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(onClick = {
-                        unlockText.toIntOrNull()?.let { viewModel.setUnlockDuration(it) }
-                    }) { Text("Save Unlock Duration") }
+                    Button(
+                        onClick = { unlockText.toIntOrNull()?.let { viewModel.setUnlockDuration(it) } },
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("Save Unlock Duration") }
 
                     OutlinedTextField(
                         value = breakText,
-                        onValueChange = { breakText = it.filter { ch -> ch.isDigit() } },
+                        onValueChange = { breakText = it.filter(Char::isDigit) },
                         label = { Text("Break reminder interval (minutes)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedButton(onClick = {
-                        breakText.toIntOrNull()?.let { viewModel.setBreakReminder(it) }
-                    }) { Text("Save Break Interval") }
+                    OutlinedButton(
+                        onClick = { breakText.toIntOrNull()?.let { viewModel.setBreakReminder(it) } },
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("Save Break Interval") }
 
                     OutlinedTextField(
                         value = thresholdsText,
                         onValueChange = { thresholdsText = it },
-                        label = { Text("Warning thresholds (%)") },
+                        label = { Text("Usage warning alerts (%)") },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedButton(onClick = { viewModel.setWarningThresholds(thresholdsText) }) {
-                        Text("Save Thresholds")
-                    }
+                    OutlinedButton(
+                        onClick = { viewModel.setWarningThresholds(thresholdsText) },
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("Save Warning Alerts") }
                 }
             }
 
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Per-App Counting Mode & Sensitivity", fontWeight = FontWeight.Bold)
-                    AppCatalog.orderedApps.forEach { app ->
-                        val curMode = state.settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO
-                        val curDeb = state.settings.perAppScrollDebounceMs[app.packageName] ?: app.defaultThresholdConfig.debounceMs
-                        var debText by remember(curDeb) { mutableStateOf(curDeb.toString()) }
-
-                        Text(app.displayName, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CountingMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = curMode == mode,
-                                    onClick = { viewModel.setPerAppCountingMode(app.packageName, mode) },
-                                    label = { Text(mode.name) },
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = debText,
-                                onValueChange = { debText = it.filter { ch -> ch.isDigit() } },
-                                label = { Text("Debounce ms") },
-                                modifier = Modifier.weight(1f),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FocusShieldSticker(size = 38.dp)
+                        Column {
+                            Text(
+                                text = "Data, Clock & Enforcement",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ScrollixColors.InkDark,
                             )
-                            OutlinedButton(onClick = {
-                                debText.toLongOrNull()?.let { viewModel.setPerAppDebounce(app.packageName, it) }
-                            }) { Text("Apply") }
+                            Text(
+                                text = "All data stays offline on your device",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ScrollixColors.InkMuted,
+                            )
                         }
                     }
-                }
-            }
 
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Data, Clock & Enforcement", fontWeight = FontWeight.Bold)
                     if (!state.settings.skipObserveBaseline) {
                         OutlinedButton(
                             onClick = { showEnforceConfirm = true },
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Start enforcing now") }
+                        ) { Text("Start enforcing limits now") }
                     }
+
                     OutlinedButton(
                         onClick = { viewModel.resyncDateTracking() },
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Re-sync date tracking (gated)") }
+                    ) { Text("Re-sync date tracking") }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { viewModel.exportData(ExportFormat.CSV) { context.startActivity(it) } },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Export CSV") }
-                        OutlinedButton(
-                            onClick = { viewModel.exportData(ExportFormat.JSON) { context.startActivity(it) } },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Export JSON") }
-                    }
+                    OutlinedButton(
+                        onClick = { viewModel.exportData(ExportFormat.CSV) { context.startActivity(it) } },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Export Screen-Time CSV") }
 
                     Button(
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        shape = RoundedCornerShape(14.dp),
                         onClick = { showDeleteConfirm = true },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Delete all data now") }
-
-                    OutlinedButton(
-                        onClick = onOpenDebug,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Debug & Calibration") }
+                    ) { Text("Delete all app data") }
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }

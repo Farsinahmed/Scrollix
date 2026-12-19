@@ -4,24 +4,37 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scrollix.app.tracking.TrackingEngine
+import com.scrollix.app.tracking.TrackingLiveState
 import com.scrollix.app.ui.auth.DeviceAuthHelper
 import com.scrollix.app.ui.auth.SettingsGateHolder
 import com.scrollix.core.data.datastore.SettingsDataStore
+import com.scrollix.core.data.repository.LockRepository
 import com.scrollix.core.data.repository.UsageRepository
+import com.scrollix.core.domain.BaselineCalculator
+import com.scrollix.core.domain.BootInfo
 import com.scrollix.core.domain.CalibrationClassifier
+import com.scrollix.core.domain.EffectiveUsageCalculator
+import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.GateDecision
+import com.scrollix.core.domain.LimitEvaluator
 import com.scrollix.core.domain.ProtectedAction
+import com.scrollix.core.domain.WallClock
 import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.AppSettings
 import com.scrollix.core.model.CountingMode
+import com.scrollix.core.model.DailyUsage
+import com.scrollix.core.model.DateKeyUtils
+import com.scrollix.core.model.LockState
 import com.scrollix.core.model.ScrollReliability
 import com.scrollix.core.model.TrackedApp
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -29,10 +42,16 @@ import javax.inject.Inject
 data class AppLimitRowState(
     val app: TrackedApp,
     val effectiveCountingMode: CountingMode,
+    val usedMsToday: Long = 0L,
+    val scrollsToday: Int = 0,
+    val isLocked: Boolean = false,
+    val observeOnly: Boolean = false,
+    val unlockMinutesRemaining: Int? = null,
 )
 
 data class AppLimitsUiState(
     val rows: List<AppLimitRowState> = emptyList(),
+    val observeOnly: Boolean = false,
     val statusMessage: String? = null,
     val requiresAuthFor: (() -> Unit)? = null,
     val blockedNoDeviceLock: Boolean = false,
@@ -42,9 +61,13 @@ data class AppLimitsUiState(
 class AppLimitsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val usageRepository: UsageRepository,
+    private val lockRepository: LockRepository,
     private val settingsDataStore: SettingsDataStore,
     private val trackingEngine: TrackingEngine,
     private val settingsGateHolder: SettingsGateHolder,
+    private val wallClock: WallClock,
+    private val elapsedClock: ElapsedClock,
+    private val bootInfo: BootInfo,
 ) : ViewModel() {
 
     private val messageFlow = MutableStateFlow<String?>(null)
@@ -53,13 +76,48 @@ class AppLimitsViewModel @Inject constructor(
     private var pendingProtectedBlock: (suspend () -> Unit)? = null
     private val authRequestCounter = MutableStateFlow(0)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val usageForEffectiveDate = trackingEngine.liveState.flatMapLatest { live ->
+        val date = live.effectiveDate.ifBlank {
+            DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
+        }
+        usageRepository.observeUsageForDate(date)
+    }
+
     val uiState: StateFlow<AppLimitsUiState> = combine(
+        trackingEngine.liveState,
         usageRepository.observeTrackedApps(),
+        usageForEffectiveDate,
+        lockRepository.observeLockStates(),
         settingsDataStore.settings,
         messageFlow,
         blockedFlow,
         authRequestCounter,
-    ) { apps, settings, msg, blocked, _ ->
+    ) { values ->
+        val live = values[0] as TrackingLiveState
+        @Suppress("UNCHECKED_CAST")
+        val apps = values[1] as List<TrackedApp>
+        @Suppress("UNCHECKED_CAST")
+        val usages = (values[2] as List<DailyUsage>).associateBy { it.packageName }
+        @Suppress("UNCHECKED_CAST")
+        val locks = (values[3] as List<LockState>).associateBy { it.packageName }
+        val settings = values[4] as AppSettings
+        val msg = values[5] as String?
+        val blocked = values[6] as Boolean
+
+        val nowElapsed = elapsedClock.nowMs()
+        val nowWall = wallClock.nowMs()
+        val zone = wallClock.zone()
+        val effDate = live.effectiveDate.ifBlank { DateKeyUtils.dateKeyFromEpochMillis(nowWall, zone) }
+        val boot = bootInfo.bootCount()
+        val observeOnly = BaselineCalculator.isObserveOnly(
+            effDate,
+            settings.installDateKey,
+            settings.installTimestampMs,
+            settings.skipObserveBaseline,
+            zone,
+        )
+
         val rows = apps.map { app ->
             val rel = settings.perAppReliability[app.packageName]
                 ?: AppCatalog.findByPackage(app.packageName)?.defaultReliability
@@ -68,8 +126,39 @@ class AppLimitsViewModel @Inject constructor(
                 settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO,
                 rel,
             )
-            AppLimitRowState(app, mode)
+            val usage = usages[app.packageName]
+            val liveSegMs = if (live.activeSupportedPackage == app.packageName && live.liveSegmentStartElapsed > 0L) {
+                (nowElapsed - live.liveSegmentStartElapsed).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val liveScrolls = live.liveScrollCounts[app.packageName] ?: 0
+            val usedMs = EffectiveUsageCalculator.effectiveForegroundMs(usage) + liveSegMs
+            val scrolls = (usage?.scrollCount ?: 0) + liveScrolls
+            val lockState = locks[app.packageName]
+            val locked = LimitEvaluator.isLocked(
+                app = app,
+                usage = usage,
+                liveSegmentMs = liveSegMs,
+                liveScrolls = liveScrolls,
+                lockState = lockState,
+                nowElapsedMs = nowElapsed,
+                currentBootCount = boot,
+                observeOnly = observeOnly,
+                effectiveCountingMode = mode,
+            )
+            val unlockRemMs = LimitEvaluator.remainingUnlockMs(lockState, nowElapsed, boot)
+            AppLimitRowState(
+                app = app,
+                effectiveCountingMode = mode,
+                usedMsToday = usedMs,
+                scrollsToday = scrolls,
+                isLocked = locked,
+                observeOnly = observeOnly,
+                unlockMinutesRemaining = unlockRemMs?.let { ((it + 59_999L) / 60_000L).toInt() },
+            )
         }
+
         val pendingAuthCallback: (() -> Unit)? = pendingProtectedBlock?.let { block ->
             val act = pendingAction ?: ProtectedAction.RAISE_LIMIT
             {
@@ -84,12 +173,12 @@ class AppLimitsViewModel @Inject constructor(
                     authRequestCounter.value += 1
                     if (res.isSuccess) {
                         trackingEngine.onLimitsOrSettingsChanged()
-                        messageFlow.value = "Saved"
+                        messageFlow.value = "Limit settings updated"
                     }
                 }
             }
         }
-        AppLimitsUiState(rows, msg, pendingAuthCallback, blocked)
+        AppLimitsUiState(rows, observeOnly, msg, pendingAuthCallback, blocked)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), AppLimitsUiState())
 
     fun saveLimits(app: TrackedApp, newTimeMin: Int, newScrollLimit: Int) {
@@ -107,7 +196,7 @@ class AppLimitsViewModel @Inject constructor(
                 settingsGateHolder.gate.executeProtected(ProtectedAction.LOWER_LIMIT, true) {
                     writeAction()
                 }
-                messageFlow.value = "Limit lowered"
+                messageFlow.value = "${app.label} limit updated"
             }
             return
         }
@@ -121,7 +210,10 @@ class AppLimitsViewModel @Inject constructor(
             trackingEngine.onLimitsOrSettingsChanged()
         }
         if (enabled) {
-            viewModelScope.launch { writeAction() }
+            viewModelScope.launch {
+                writeAction()
+                messageFlow.value = "${app.label} limit enabled"
+            }
         } else {
             executeGated(ProtectedAction.DISABLE_APP, writeAction)
         }
@@ -132,7 +224,7 @@ class AppLimitsViewModel @Inject constructor(
         when (settingsGateHolder.gate.requireAuth(action, secure)) {
             GateDecision.Allowed -> viewModelScope.launch {
                 settingsGateHolder.gate.executeProtected(action, secure) { writeBlock() }
-                messageFlow.value = "Saved"
+                messageFlow.value = "Limit settings saved"
             }
             GateDecision.RequiresBiometric -> {
                 pendingAction = action
@@ -157,6 +249,7 @@ class AppLimitsViewModel @Inject constructor(
 
     fun onLeaveScreen() {
         settingsGateHolder.gate.invalidateSession()
+        pendingAction = null
         pendingProtectedBlock = null
     }
 }

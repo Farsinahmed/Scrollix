@@ -72,27 +72,26 @@ class DataExportManager @Inject constructor(
 
     internal fun formatCsv(payload: ExportPayload): String {
         val sb = StringBuilder()
-        sb.appendLine("section,date,package_name,effective_ms,accessibility_ms,system_ms,scroll_count,tracking_gap_ms,reason,note")
+        sb.appendLine("report_type,date,app,screen_time_min,scrolls_approx,focus_min,saved_min,unlock_reason,note")
         payload.dailyUsage.forEach { u ->
-            val eff = EffectiveUsageCalculator.effectiveForegroundMs(u)
+            val effMin = EffectiveUsageCalculator.effectiveForegroundMs(u) / 60_000L
+            val appName = com.scrollix.core.model.AppCatalog.findByPackage(u.packageName)?.displayName ?: u.packageName
+            val appCell = escapeCsvCell("$appName (${u.packageName})")
             sb.appendLine(
-                "daily_usage,${escapeCsvCell(u.date)},${escapeCsvCell(u.packageName)},$eff,${u.accessibilityMs},${u.systemMs ?: ""},${u.scrollCount},${u.trackingGapMs},,",
+                "daily_summary,${escapeCsvCell(u.date)},$appCell,$effMin,${u.scrollCount},,,,",
             )
         }
         payload.unlockReasons.forEach { r ->
-            val safeNote = escapeCsvCell(r.note ?: "")
+            val appName = com.scrollix.core.model.AppCatalog.findByPackage(r.packageName)?.displayName ?: r.packageName
+            val appCell = escapeCsvCell("$appName (${r.packageName})")
             sb.appendLine(
-                "unlock_reason,${escapeCsvCell(r.date)},${escapeCsvCell(r.packageName)},,,,,,${escapeCsvCell(r.reason.name)},$safeNote",
-            )
-        }
-        payload.baselines.forEach { b ->
-            sb.appendLine(
-                "baseline,${escapeCsvCell(b.finalizedOn)},${escapeCsvCell(b.packageName)},${b.avgDailyMs},,,${b.avgDailyScrolls},,,unavailable=${b.unavailable}",
+                "unlock_log,${escapeCsvCell(r.date)},$appCell,,,,,,${escapeCsvCell(r.reason.label)},${escapeCsvCell(r.note ?: "")}",
             )
         }
         payload.weeklyReports.forEach { w ->
+            val savedMin = w.savedMs?.let { it / 60_000L }?.toString() ?: ""
             sb.appendLine(
-                "weekly_report,${escapeCsvCell(w.weekStart)},,${w.totalMs},,,${w.scrollsAvoided ?: ""},,focusMs=${w.focusMs},savedMs=${w.savedMs ?: ""}",
+                "weekly_summary,${escapeCsvCell(w.weekStart)},All Tracked Apps,${w.totalMs / 60_000L},${w.scrollsAvoided ?: ""},${w.focusMs / 60_000L},$savedMin,,",
             )
         }
         return sb.toString()

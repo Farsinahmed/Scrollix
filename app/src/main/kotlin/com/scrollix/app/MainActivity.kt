@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
@@ -33,8 +34,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.scrollix.app.overlay.FocusOverlayController
 import com.scrollix.app.tracking.TrackingEngine
+import com.scrollix.app.ui.components.ScrollixSplashView
 import com.scrollix.app.ui.dashboard.DashboardScreen
-import com.scrollix.app.ui.debug.DebugScreen
 import com.scrollix.app.ui.limits.AppLimitsScreen
 import com.scrollix.app.ui.onboarding.OnboardingScreen
 import com.scrollix.app.ui.report.WeeklyReportScreen
@@ -47,6 +48,7 @@ import com.scrollix.core.data.datastore.SettingsDataStore
 import com.scrollix.core.data.export.DataExportManager
 import com.scrollix.core.data.repository.MaintenanceRepository
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -56,7 +58,6 @@ private object Routes {
     const val LIMITS = "limits"
     const val REPORT = "report"
     const val SETTINGS = "settings"
-    const val DEBUG = "debug"
     const val UNLOCK = "unlock"
 }
 
@@ -91,9 +92,18 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             ScrollixTheme {
+                var showSplash by remember { mutableStateOf(pendingUnlockNonce.isNullOrBlank()) }
+                LaunchedEffect(Unit) {
+                    if (showSplash) {
+                        delay(700L)
+                        showSplash = false
+                    }
+                }
                 val settings by settingsDataStore.settings.collectAsState(initial = null)
                 val loadedSettings = settings
-                if (loadedSettings != null) {
+                if (showSplash || loadedSettings == null) {
+                    ScrollixSplashView()
+                } else {
                     ScrollixAppRoot(
                         onboardingCompleted = loadedSettings.onboardingCompleted,
                         unlockNonce = pendingUnlockNonce,
@@ -226,12 +236,7 @@ private fun ScrollixAppRoot(
             }
             composable(Routes.LIMITS) { AppLimitsScreen() }
             composable(Routes.REPORT) { WeeklyReportScreen() }
-            composable(Routes.SETTINGS) {
-                SettingsScreen(
-                    onOpenDebug = { navController.navigate(Routes.DEBUG) },
-                )
-            }
-            composable(Routes.DEBUG) { DebugScreen() }
+            composable(Routes.SETTINGS) { SettingsScreen() }
             composable(Routes.UNLOCK) {
                 UnlockScreen(
                     viewModel = unlockViewModel,

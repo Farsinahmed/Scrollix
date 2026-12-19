@@ -89,4 +89,23 @@ class SecurityHardeningTest {
         assertTrue(gate.executeProtected(ProtectedAction.DISABLE_APP, isDeviceSecure = true) { Unit }.isFailure)
         assertTrue(gate.executeProtected(ProtectedAction.DELETE_ALL_DATA, isDeviceSecure = false) { Unit }.isFailure)
     }
+
+    @Test
+    fun `productionUiHidesDeveloperDebugAndJsonExportControls`() {
+        val settingsUi = listOf(
+            java.io.File("src/main/kotlin/com/scrollix/app/ui/settings/SettingsScreen.kt"),
+            java.io.File("app/src/main/kotlin/com/scrollix/app/ui/settings/SettingsScreen.kt"),
+        ).first { it.exists() }.readText()
+        val mainActivity = listOf(
+            java.io.File("src/main/kotlin/com/scrollix/app/MainActivity.kt"),
+            java.io.File("app/src/main/kotlin/com/scrollix/app/MainActivity.kt"),
+        ).first { it.exists() }.readText()
+
+        org.junit.Assert.assertFalse(settingsUi.contains("Export JSON"))
+        org.junit.Assert.assertFalse(settingsUi.contains("ExportFormat.JSON"))
+        org.junit.Assert.assertFalse(settingsUi.contains("Debug & Calibration"))
+        org.junit.Assert.assertFalse(settingsUi.contains("Debounce ms"))
+        org.junit.Assert.assertFalse(mainActivity.contains("Routes.DEBUG"))
+        org.junit.Assert.assertFalse(mainActivity.contains("DebugScreen"))
+    }
 }
