@@ -17,6 +17,7 @@ import com.scrollix.core.domain.BootInfo
 import com.scrollix.core.domain.CalibrationClassifier
 import com.scrollix.core.domain.ClockGuard
 import com.scrollix.core.domain.ClockGuardState
+import com.scrollix.core.domain.EffectiveUsageCalculator
 import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.ForegroundWindowStateMachine
 import com.scrollix.core.domain.LimitEvaluator
@@ -79,8 +80,28 @@ data class InAppAlert(
     val isBreakReminder: Boolean = false,
 )
 
+data class QuickUsageAppItem(
+    val packageName: String,
+    val label: String,
+    val enabled: Boolean,
+    val usedMs: Long,
+    val timeLimitMin: Int,
+    val scrollCount: Int,
+    val scrollLimit: Int,
+    val countingMode: CountingMode,
+    val isLocked: Boolean,
+    val observeOnly: Boolean,
+)
+
+data class QuickUsageSnapshot(
+    val observeOnly: Boolean,
+    val totalUsedMsToday: Long,
+    val apps: List<QuickUsageAppItem>,
+)
+
 data class TrackingLiveState(
     val serviceConnected: Boolean = false,
+    val isScreenInteractive: Boolean = true,
     val scrollEventsEnabled: Boolean = false,
     val deliveredScrollEventsPerMin: Int = 0,
     val keepAliveUnavailable: Boolean = false,
@@ -179,6 +200,7 @@ class TrackingEngine @Inject constructor(
             _liveState.update {
                 it.copy(
                     serviceConnected = true,
+                    isScreenInteractive = isScreenInteractive,
                     scrollEventsEnabled = res.scrollEventsEnabled,
                 )
             }
@@ -390,6 +412,72 @@ class TrackingEngine @Inject constructor(
         }
     }
 
+    suspend fun getQuickUsageSnapshot(): QuickUsageSnapshot = engineMutex.withLock {
+        val eval = evaluateClockLocked()
+        val effectiveDate = eval.effectiveDate
+        val nowElapsed = elapsedClock.nowMs()
+        val boot = bootInfo.bootCount()
+        val settings = settingsDataStore.current()
+        val apps = usageRepository.getTrackedApps()
+        val usages = usageRepository.getUsageForDate(effectiveDate).associateBy { it.packageName }
+        val lockStates = lockRepository.getLockStates().associateBy { it.packageName }
+        val observeOnly = BaselineCalculator.isObserveOnly(
+            effectiveDate,
+            settings.installDateKey,
+            settings.installTimestampMs,
+            settings.skipObserveBaseline,
+            wallClock.zone(),
+        )
+        var totalUsedMs = 0L
+        val items = AppCatalog.orderedApps.map { catalogEntry ->
+            val app = apps.firstOrNull { it.packageName == catalogEntry.packageName } ?: TrackedApp(
+                packageName = catalogEntry.packageName,
+                label = catalogEntry.displayName,
+                timeLimitMin = catalogEntry.defaultTimeLimitMin,
+                scrollLimit = catalogEntry.defaultScrollLimit,
+                enabled = true,
+            )
+            val merged = mergePendingUsage(effectiveDate, app.packageName, usages[app.packageName])
+            val liveSegMs = if (currentSegmentPackage == app.packageName && isScreenInteractive) {
+                (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val usedMs = EffectiveUsageCalculator.liveUsedMs(merged, liveSegMs)
+            val scrolls = merged?.scrollCount ?: 0
+            totalUsedMs += usedMs
+            val mode = resolveEffectiveCountingMode(app.packageName, settings)
+            val locked = LimitEvaluator.isLocked(
+                app = app,
+                usage = merged,
+                liveSegmentMs = liveSegMs,
+                liveScrolls = 0,
+                lockState = lockStates[app.packageName],
+                nowElapsedMs = nowElapsed,
+                currentBootCount = boot,
+                observeOnly = observeOnly,
+                effectiveCountingMode = mode,
+            )
+            QuickUsageAppItem(
+                packageName = app.packageName,
+                label = app.label,
+                enabled = app.enabled,
+                usedMs = usedMs,
+                timeLimitMin = app.timeLimitMin,
+                scrollCount = scrolls,
+                scrollLimit = app.scrollLimit,
+                countingMode = mode,
+                isLocked = locked,
+                observeOnly = observeOnly,
+            )
+        }
+        QuickUsageSnapshot(
+            observeOnly = observeOnly,
+            totalUsedMsToday = totalUsedMs,
+            apps = items,
+        )
+    }
+
     fun snoozeBreakReminder(snoozeMin: Int = 10) {
         scope.launch {
             engineMutex.withLock {
@@ -450,7 +538,15 @@ class TrackingEngine @Inject constructor(
             val lockedSet = computeLockedPackagesLocked(eval.effectiveDate)
             lockRepository.syncScreenOnLockedIntervals(lockedSet, isScreenInteractive = false, wallClock.nowMs(), wallClock.zone())
             if (transition.endedSupportedPackage != null) {
-                _liveState.update { it.copy(activeSupportedPackage = null, scrollEventsEnabled = false) }
+                _liveState.update {
+                    it.copy(
+                        isScreenInteractive = false,
+                        activeSupportedPackage = null,
+                        scrollEventsEnabled = false,
+                    )
+                }
+            } else {
+                _liveState.update { it.copy(isScreenInteractive = false) }
             }
         }
     }
@@ -458,6 +554,7 @@ class TrackingEngine @Inject constructor(
     internal suspend fun handleUserPresent() {
         engineMutex.withLock {
             isScreenInteractive = true
+            _liveState.update { it.copy(isScreenInteractive = true) }
             val res = stateMachine.enterUnknown()
             host?.setScrollEvents(res.scrollEventsEnabled)
             val hint = bootstrapHintReader.readBootstrapHint()

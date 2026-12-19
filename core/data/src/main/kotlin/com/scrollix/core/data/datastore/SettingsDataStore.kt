@@ -59,6 +59,7 @@ class SettingsDataStore @Inject constructor(
             installTimestampMs = prefs[KEY_INSTALL_TS_MS] ?: 0L,
             installDateKey = prefs[KEY_INSTALL_DATE_KEY] ?: "",
             onboardingCompleted = datastoreDone || syncDone,
+            floatingShortcutEnabled = prefs[KEY_FLOATING_SHORTCUT_ENABLED] ?: false,
         )
     }
 
@@ -80,6 +81,10 @@ class SettingsDataStore @Inject constructor(
     suspend fun setOnboardingCompleted(completed: Boolean) {
         onboardingPrefs.edit().putBoolean(KEY_IS_ONBOARDING_COMPLETE, completed).commit()
         context.settingsDataStore.edit { it[KEY_ONBOARDING_DONE] = completed }
+    }
+
+    suspend fun setFloatingShortcutEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[KEY_FLOATING_SHORTCUT_ENABLED] = enabled }
     }
 
     suspend fun setUnlockDurationMin(minutes: Int) {
@@ -198,6 +203,7 @@ class SettingsDataStore @Inject constructor(
         private val KEY_INSTALL_TS_MS = longPreferencesKey("install_ts_ms")
         private val KEY_INSTALL_DATE_KEY = stringPreferencesKey("install_date_key")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        private val KEY_FLOATING_SHORTCUT_ENABLED = booleanPreferencesKey("floating_shortcut_enabled")
         private val KEY_SENT_WARNINGS = stringSetPreferencesKey("sent_warnings")
         private const val KEY_IS_ONBOARDING_COMPLETE = "isOnboardingComplete"
     }

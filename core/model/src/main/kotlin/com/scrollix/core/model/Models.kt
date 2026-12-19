@@ -165,6 +165,7 @@ data class AppSettings(
     val installTimestampMs: Long = 0L,
     val installDateKey: String = "",
     val onboardingCompleted: Boolean = false,
+    val floatingShortcutEnabled: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_UNLOCK_DURATION_MIN = 10

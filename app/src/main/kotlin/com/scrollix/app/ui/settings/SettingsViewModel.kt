@@ -1,10 +1,13 @@
 package com.scrollix.app.ui.settings
 
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.scrollix.app.ScrollixAccessibilityService
 import com.scrollix.app.notification.NotificationHelper
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.ui.auth.DeviceAuthHelper
@@ -36,9 +39,11 @@ import javax.inject.Inject
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
+    val accessibilityEnabled: Boolean = false,
     val statusMessage: String? = null,
     val blockedNoDeviceLock: Boolean = false,
     val promptNotifications: Boolean = false,
+    val promptShortcutAccessibility: Boolean = false,
     val pendingAuthCallback: (() -> Unit)? = null,
 )
 
@@ -60,7 +65,9 @@ class SettingsViewModel @Inject constructor(
     private val messageFlow = MutableStateFlow<String?>(null)
     private val blockedFlow = MutableStateFlow(false)
     private val promptNotificationsFlow = MutableStateFlow(false)
+    private val promptShortcutAccessibilityFlow = MutableStateFlow(false)
     private val authTick = MutableStateFlow(0)
+    private var pendingEnableShortcutAfterPermission = false
     private var pendingAction: ProtectedAction? = null
     private var pendingBlock: (suspend () -> Unit)? = null
 
@@ -69,8 +76,8 @@ class SettingsViewModel @Inject constructor(
         messageFlow,
         blockedFlow,
         promptNotificationsFlow,
-        authTick,
-    ) { settings, msg, blocked, promptNotifs, _ ->
+        combine(promptShortcutAccessibilityFlow, authTick) { promptA11y, tick -> promptA11y to tick },
+    ) { settings, msg, blocked, promptNotifs, (promptA11y, _) ->
         val callback: (() -> Unit)? = pendingBlock?.let { block ->
             val act = pendingAction ?: ProtectedAction.CHANGE_UNLOCK_DURATION
             {
@@ -89,7 +96,15 @@ class SettingsViewModel @Inject constructor(
                 }
             }
         }
-        SettingsUiState(settings, msg, blocked, promptNotifs, callback)
+        SettingsUiState(
+            settings = settings,
+            accessibilityEnabled = isAccessibilityEnabled(),
+            statusMessage = msg,
+            blockedNoDeviceLock = blocked,
+            promptNotifications = promptNotifs,
+            promptShortcutAccessibility = promptA11y,
+            pendingAuthCallback = callback,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), SettingsUiState())
 
     fun setUnlockDuration(minutes: Int) {
@@ -97,6 +112,61 @@ class SettingsViewModel @Inject constructor(
             settingsDataStore.setUnlockDurationMin(minutes)
             messageFlow.value = "Unlock duration updated to ${minutes.coerceIn(1, 60)} min"
         }
+    }
+
+    fun toggleFloatingShortcut(enabled: Boolean) {
+        if (!enabled) {
+            pendingEnableShortcutAfterPermission = false
+            promptShortcutAccessibilityFlow.value = false
+            viewModelScope.launch {
+                settingsDataStore.setFloatingShortcutEnabled(false)
+                messageFlow.value = "Quick usage shortcut turned off"
+            }
+            return
+        }
+        if (isAccessibilityEnabled()) {
+            pendingEnableShortcutAfterPermission = false
+            promptShortcutAccessibilityFlow.value = false
+            viewModelScope.launch {
+                settingsDataStore.setFloatingShortcutEnabled(true)
+                messageFlow.value = "Quick usage shortcut enabled"
+            }
+        } else {
+            pendingEnableShortcutAfterPermission = true
+            promptShortcutAccessibilityFlow.value = true
+        }
+    }
+
+    fun onResumeRefresh() {
+        val enabled = isAccessibilityEnabled()
+        if (pendingEnableShortcutAfterPermission && enabled) {
+            pendingEnableShortcutAfterPermission = false
+            promptShortcutAccessibilityFlow.value = false
+            viewModelScope.launch {
+                settingsDataStore.setFloatingShortcutEnabled(true)
+                messageFlow.value = "Quick usage shortcut enabled"
+            }
+        }
+        authTick.value += 1
+    }
+
+    fun dismissShortcutAccessibilityPrompt() {
+        promptShortcutAccessibilityFlow.value = false
+    }
+
+    fun cancelPendingShortcutPermission() {
+        pendingEnableShortcutAfterPermission = false
+        promptShortcutAccessibilityFlow.value = false
+    }
+
+    private fun isAccessibilityEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ) ?: return false
+        val expectedShort = ComponentName(context.packageName, ScrollixAccessibilityService::class.java.name).flattenToShortString()
+        val expectedFull = ComponentName(context.packageName, ScrollixAccessibilityService::class.java.name).flattenToString()
+        return enabled.split(':').any { it.trim() == expectedShort || it.trim() == expectedFull }
     }
 
     fun setBreakReminder(minutes: Int) {

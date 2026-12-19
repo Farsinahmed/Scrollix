@@ -27,6 +27,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +48,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.scrollix.app.ui.auth.DeviceAuthHelper
 import com.scrollix.app.ui.components.FocusShieldSticker
 import com.scrollix.app.ui.components.MindfulClockLeafSticker
@@ -59,6 +64,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val activity = context as? FragmentActivity
     val state by viewModel.uiState.collectAsState()
 
@@ -78,8 +84,17 @@ fun SettingsScreen(
         ActivityResultContracts.RequestPermission(),
     ) { }
 
-    DisposableEffect(Unit) {
-        onDispose { viewModel.onLeaveScreen() }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onResumeRefresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.onLeaveScreen()
+        }
     }
 
     val pendingCallback = state.pendingAuthCallback
@@ -95,6 +110,27 @@ fun SettingsScreen(
                 onLockedOut = { viewModel.clearAuthRequest() },
             )
         }
+    }
+
+    if (state.promptShortcutAccessibility) {
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelPendingShortcutPermission() },
+            title = { Text("Enable Accessibility for Shortcut") },
+            text = {
+                Text(
+                    "Scrollix displays the floating quick-usage badge safely via Android Accessibility without requiring Display Over Other Apps permission. Enable Scrollix Accessibility to activate it automatically when you return.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.dismissShortcutAccessibilityPrompt()
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelPendingShortcutPermission() }) { Text("Not now") }
+            },
+        )
     }
 
     if (state.promptNotifications) {
@@ -203,6 +239,64 @@ fun SettingsScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FocusShieldSticker(size = 40.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "Quick Usage Shortcut",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = ScrollixColors.InkDark,
+                        )
+                        Text(
+                            text = "Show a draggable floating Scrollix badge over other apps to inspect live limits.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ScrollixColors.InkMuted,
+                        )
+                        Text(
+                            text = when {
+                                state.settings.floatingShortcutEnabled && state.accessibilityEnabled -> "Active across apps"
+                                state.settings.floatingShortcutEnabled && !state.accessibilityEnabled -> "Turn on Accessibility to display badge"
+                                else -> "Off"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (state.settings.floatingShortcutEnabled && state.accessibilityEnabled) {
+                                ScrollixColors.EmeraldPrimary
+                            } else {
+                                ScrollixColors.InkMuted
+                            },
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.floatingShortcutEnabled,
+                        onCheckedChange = { viewModel.toggleFloatingShortcut(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = ScrollixColors.EmeraldPrimary,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = ScrollixColors.BorderMint,
+                        ),
+                    )
                 }
             }
 

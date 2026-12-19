@@ -11,14 +11,25 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.scrollix.app.accessibility.BrowserUrlReader
 import com.scrollix.app.notification.NotificationHelper
+import com.scrollix.app.overlay.FloatingShortcutController
 import com.scrollix.app.overlay.FocusOverlayController
 import com.scrollix.app.overlay.MainActivityForegroundTracker
 import com.scrollix.app.service.TrackingForegroundService
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingHost
+import com.scrollix.core.data.datastore.SettingsDataStore
 import com.scrollix.core.model.ScrollSample
 import com.scrollix.core.model.WebBrowserCatalog
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -30,19 +41,41 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     @Inject
     lateinit var notificationHelper: NotificationHelper
 
+    @Inject
+    lateinit var settingsDataStore: SettingsDataStore
+
     private var overlayController: FocusOverlayController? = null
+    private var floatingShortcutController: FloatingShortcutController? = null
+    private var serviceScope: CoroutineScope? = null
+    private var latestShortcutEnabled: Boolean = false
+    private var latestScreenInteractive: Boolean = true
 
     private var scrollEventsEnabledFlag: Boolean = true
     private var browserContentEventsEnabledFlag: Boolean = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        serviceScope?.cancel()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        serviceScope = scope
+
         overlayController = FocusOverlayController(
             service = this,
             trackingEngine = trackingEngine,
             notificationHelper = notificationHelper,
             spikeOverlayLaunchSupported = null,
         )
+        floatingShortcutController = FloatingShortcutController(
+            service = this,
+            onRequestSnapshot = { onReady ->
+                scope.launch {
+                    val snap = runCatching { trackingEngine.getQuickUsageSnapshot() }.getOrNull()
+                    if (snap != null) onReady(snap)
+                }
+            },
+        )
+        startFloatingShortcutObservers(scope)
+
         scrollEventsEnabledFlag = true
         browserContentEventsEnabledFlag = false
         updateServiceEventTypes()
@@ -87,6 +120,7 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         overlayController?.onConfigurationChanged()
+        floatingShortcutController?.onConfigurationChanged()
     }
 
     override fun onInterrupt() {
@@ -95,16 +129,23 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
 
     override fun onUnbind(intent: Intent?): Boolean {
         trackingEngine.onHostDisconnected()
-        overlayController?.hide()
-        overlayController = null
+        tearDownOverlaysAndScope()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         trackingEngine.onHostInterruptOrDestroy()
+        tearDownOverlaysAndScope()
+        super.onDestroy()
+    }
+
+    private fun tearDownOverlaysAndScope() {
+        serviceScope?.cancel()
+        serviceScope = null
         overlayController?.hide()
         overlayController = null
-        super.onDestroy()
+        floatingShortcutController?.hideAll()
+        floatingShortcutController = null
     }
 
     override fun setScrollEvents(enabled: Boolean) {
@@ -133,15 +174,52 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     }
 
     override fun showFocusOverlay(packageName: String) {
-        runOnMain { overlayController?.show(packageName) }
+        runOnMain {
+            overlayController?.show(packageName)
+            syncFloatingShortcutVisibility()
+        }
     }
 
     override fun hideFocusOverlay() {
-        runOnMain { overlayController?.hide() }
+        runOnMain {
+            overlayController?.hide()
+            syncFloatingShortcutVisibility()
+        }
     }
 
     override fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean) {
-        runOnMain { overlayController?.onForegroundPackageChanged(packageName, isNeutral) }
+        runOnMain {
+            overlayController?.onForegroundPackageChanged(packageName, isNeutral)
+            syncFloatingShortcutVisibility()
+        }
+    }
+
+    private fun startFloatingShortcutObservers(scope: CoroutineScope) {
+        scope.launch {
+            combine(
+                settingsDataStore.settings.map { it.floatingShortcutEnabled }.distinctUntilChanged(),
+                trackingEngine.liveState.map { it.isScreenInteractive }.distinctUntilChanged(),
+            ) { enabled, interactive ->
+                enabled to interactive
+            }.collect { (enabled, interactive) ->
+                latestShortcutEnabled = enabled
+                latestScreenInteractive = interactive
+                syncFloatingShortcutVisibility()
+            }
+        }
+        scope.launch {
+            trackingEngine.liveState.collect {
+                floatingShortcutController?.refreshIfVisible()
+            }
+        }
+    }
+
+    private fun syncFloatingShortcutVisibility() {
+        val suppressed = !latestScreenInteractive || (overlayController?.isOverlayVisible() == true)
+        floatingShortcutController?.setState(
+            enabled = latestShortcutEnabled,
+            suppressed = suppressed,
+        )
     }
 
     override fun postUsageWarningNotification(packageName: String, label: String, thresholdPct: Int) {
