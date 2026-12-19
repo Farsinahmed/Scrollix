@@ -19,6 +19,18 @@ All tracking data stays strictly on your device—Scrollix requests **no `INTERN
 
 ---
 
+## Visual Preview
+
+| Onboarding & Privacy | Dashboard | App Limits | Weekly Report |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/01_onboarding.png" width="190" alt="Onboarding"/> | <img src="docs/images/02_dashboard.png" width="190" alt="Dashboard"/> | <img src="docs/images/03_limits.png" width="190" alt="App Limits"/> | <img src="docs/images/04_weekly_report.png" width="190" alt="Weekly Report"/> |
+
+| Docked Edge Handle | Quick Usage Popup | Settings |
+| :---: | :---: | :---: |
+| <img src="docs/images/05_edge_handle.png" width="210" alt="Edge Handle"/> | <img src="docs/images/06_quick_popup.png" width="210" alt="Quick Usage Popup"/> | <img src="docs/images/07_settings.png" width="210" alt="Settings"/> |
+
+---
+
 ## Tech Stack Summary
 
 - **Language & Build:** Kotlin `2.0.21`, Java `21` toolchain, Gradle Kotlin DSL with Version Catalog (`gradle/libs.versions.toml`), AGP `8.7.2`
@@ -46,7 +58,11 @@ All tracking data stays strictly on your device—Scrollix requests **no `INTERN
 
 | Document | Contents |
 | --- | --- |
+| [Direct APK Install Guide](docs/INSTALL_APK.md) | Phone-only installation from GitHub Releases, Restricted Settings unlock (Android 13/14+), and one-time setup |
+| [Features Guide](docs/FEATURES.md) | End-user walkthrough of Onboarding, Dashboard, App Limits, Focus Lock, Weekly Report, Floating Edge Handle, and Settings |
+| [Privacy & Known Limitations](docs/PRIVACY_AND_LIMITATIONS.md) | Zero-network design, exact event fields read vs. never collected, 7-day rolling retention, and honest technical boundaries |
+| [Phone Brand Battery Guide](docs/BATTERY_AND_OEM_GUIDE.md) | Samsung, Xiaomi, OnePlus/OPPO/Realme, Vivo, and Pixel background settings to prevent OS kills |
 | [Tech Stack & Permissions](docs/TECH_STACK.md) | Complete dependency breakdown, Android permission mapping, and security/privacy design choices |
 | [Architecture Overview](docs/ARCHITECTURE.md) | 5-module layout, tracking engine, state machines, Room database schema, and navigation flow |
-| [Setup & Installation Guide](docs/SETUP_GUIDE.md) | Prerequisites, APK build commands, first-time device setup, and troubleshooting |
-| [Features Guide](docs/FEATURES.md) | End-user walkthrough of Onboarding, Dashboard, App Limits, Focus Lock, Weekly Report, Floating Edge Handle, and Settings |
+| [Setup & Build Guide](docs/SETUP_GUIDE.md) | Prerequisites, Gradle debug/release APK build commands, ADB installation, and troubleshooting |
+| [Changelog](CHANGELOG.md) | Release history and feature summary (`v1.0.0`) |
