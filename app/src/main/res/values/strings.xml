@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Scrollix</string>
+    <string name="accessibility_service_description">Monitors foreground app switches and vertical scroll counts for supported short-video apps without reading screen content.</string>
 </resources>
