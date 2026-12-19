@@ -208,4 +208,24 @@ class TrackingEngineTest {
         assertEquals(hidesBefore, host.hideCount)
         assertEquals(AppCatalog.YOUTUBE_PACKAGE, engine.liveState.value.activeSupportedPackage)
     }
+
+    @Test
+    fun `simulateScrollBurstCountsWhileDebugScreenIsForeground`() = runTest {
+        val host = FakeHost()
+        settings.setSkipObserveBaseline(true)
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.YOUTUBE_PACKAGE, timeLimitMin = 60, scrollLimit = 4)
+
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        // DebugScreen is foreground (scrollix app package, not YouTube)
+        engine.onWindowStateChangedSuspend(context.packageName, null, elapsed.ms)
+
+        for (i in 0 until 5) {
+            engine.onScrollSampleSuspend(
+                ScrollSample(AppCatalog.YOUTUBE_PACKAGE, elapsed.ms + i * 500L, dx = 0, dy = 120),
+                bypassForegroundFilter = true,
+            )
+        }
+        assertTrue(AppCatalog.YOUTUBE_PACKAGE in engine.liveState.value.lockedPackages)
+    }
 }

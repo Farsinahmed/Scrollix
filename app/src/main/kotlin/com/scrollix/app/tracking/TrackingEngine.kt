@@ -322,16 +322,21 @@ class TrackingEngine @Inject constructor(
         scope.launch { onScrollSampleSuspend(sample) }
     }
 
-    internal suspend fun onScrollSampleSuspend(sample: ScrollSample) {
+    internal suspend fun onScrollSampleSuspend(
+        sample: ScrollSample,
+        bypassForegroundFilter: Boolean = false,
+    ) {
         engineMutex.withLock {
             if (!isScreenInteractive) return@withLock
             recordDeliveredScroll(sample.elapsedMs)
 
-            val transition = stateMachine.onScrollEventPackage(sample.packageName)
-            if (transition.resolvedFromUnknown) {
-                applyStateMachineTransition(transition)
+            if (!bypassForegroundFilter) {
+                val transition = stateMachine.onScrollEventPackage(sample.packageName)
+                if (transition.resolvedFromUnknown) {
+                    applyStateMachineTransition(transition)
+                }
+                if (!transition.countThisScroll) return@withLock
             }
-            if (!transition.countThisScroll) return@withLock
 
             val resolvedPkg = stateMachine.resolveAttributedPackage(sample.packageName)
             val effectiveSample = if (resolvedPkg == sample.packageName) sample else sample.copy(packageName = resolvedPkg)
@@ -416,7 +421,10 @@ class TrackingEngine @Inject constructor(
         val base = elapsedClock.nowMs()
         scope.launch {
             for (i in 0 until count) {
-                onScrollSample(ScrollSample(packageName, base + i * 500L, dx = 0, dy = 120))
+                onScrollSampleSuspend(
+                    ScrollSample(packageName, base + i * 500L, dx = 0, dy = 120),
+                    bypassForegroundFilter = true,
+                )
             }
         }
     }
