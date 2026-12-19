@@ -1,21 +1,118 @@
 package com.scrollix.app
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ForegroundServiceStartNotAllowedException
+import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import com.scrollix.app.service.TrackingForegroundService
+import com.scrollix.app.tracking.TrackingEngine
+import com.scrollix.app.tracking.TrackingHost
 import com.scrollix.core.model.ScrollSample
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
-class ScrollixAccessibilityService : AccessibilityService() {
+@AndroidEntryPoint
+class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
+
+    @Inject
+    lateinit var trackingEngine: TrackingEngine
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        setScrollEvents(true)
+        trackingEngine.onHostConnected(this)
+        startOptionalKeepAliveService()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        val eventType = event.eventType
+        val pkg = event.packageName?.toString()
+
+        if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            if (trackingEngine.canDropScrollEventImmediately(pkg)) return
+            val sample = extractScrollSample(pkg!!, event)
+            trackingEngine.onScrollSample(sample)
+        } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (pkg.isNullOrBlank()) return
+            val elapsedMs = event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+            trackingEngine.onWindowStateChanged(pkg, resolveActiveImePackage(), elapsedMs)
+        }
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        trackingEngine.onHostInterruptOrDestroy()
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        trackingEngine.onHostDisconnected()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        trackingEngine.onHostInterruptOrDestroy()
+        super.onDestroy()
+    }
+
+    override fun setScrollEvents(enabled: Boolean) {
+        val info = serviceInfo ?: return
+        val types = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+            (if (enabled) AccessibilityEvent.TYPE_VIEW_SCROLLED else 0)
+        if (info.eventTypes != types) {
+            info.eventTypes = types
+            serviceInfo = info
+        }
+    }
+
+    override fun showFocusOverlay(packageName: String) {
+        // Implemented in Milestone 5c via FocusOverlayController
+    }
+
+    override fun hideFocusOverlay() {
+        // Implemented in Milestone 5c via FocusOverlayController
+    }
+
+    override fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean) {
+        // Implemented in Milestone 5c via FocusOverlayController
+    }
+
+    override fun postUsageWarningNotification(packageName: String, label: String, thresholdPct: Int) {
+        // Implemented in Milestone 5c via NotificationHelper
+    }
+
+    override fun postBreakReminderNotification(packageName: String, label: String) {
+        // Implemented in Milestone 5c via NotificationHelper
+    }
+
+    private fun startOptionalKeepAliveService() {
+        try {
+            val intent = Intent(this, TrackingForegroundService::class.java)
+            startForegroundService(intent)
+            trackingEngine.setKeepAliveUnavailable(false)
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException || e is SecurityException) {
+                if (BuildConfig.DEBUG) {
+                    Log.d("ScrollixA11y", "Optional keep-alive service unavailable", e)
+                }
+                trackingEngine.setKeepAliveUnavailable(true)
+            } else {
+                if (BuildConfig.DEBUG) {
+                    Log.d("ScrollixA11y", "Optional keep-alive service start failed", e)
+                }
+                trackingEngine.setKeepAliveUnavailable(true)
+            }
+        }
+    }
+
+    private fun resolveActiveImePackage(): String? {
+        val flat = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            ?: return null
+        return flat.substringBefore('/').takeIf { it.isNotBlank() }
+    }
 
     companion object {
         fun extractScrollSample(

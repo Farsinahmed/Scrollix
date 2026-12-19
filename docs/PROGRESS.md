@@ -43,5 +43,12 @@ This file tracks milestone execution so work can resume cleanly across sessions 
 - **Next step**: Execute Milestone 5a (build configuration, manifest, `DebugWarningProvider`, and manifest/source-scan tests).
 
 ## Milestone 5a — Build Config, Manifest & Hygiene Tests
+- **Status**: done
+- **Commit**: `7fad21c`
+- **Tests run & result**: `./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :app:verifyReleaseNoSpike assembleDebug assembleRelease` — PASSED (6 debug unit tests + release unit test + `verifyReleaseNoSpike`).
+- **Decisions**: `app/build.gradle.kts` configures `.debug` applicationIdSuffix and `"Scrollix Debug"` label; `DebugWarningProvider` Hilt interface isolates debug warning logic from release; `verifyReleaseNoSpike` inspects both release merged manifest and R8 `mapping.txt`. Noted `docs/SPIKE_RESULTS.md` as `"Spike results pending"`.
+- **Next step**: Implement Milestone 5b (`TrackingEngine`, `ScrollixAccessibilityService`, `UsageBootstrapHintReader`, timers, receivers, reconciliation).
+
+## Milestone 5b — TrackingEngine, Accessibility Service, Timers & Reconciliation
 - **Status**: in_progress
-- **Next step**: Read `docs/SPIKE_RESULTS.md`, configure debug/release coexistence + R8 + signing fallback, separate `SpikeAccessibilityService`, implement `DebugWarningProvider`, and run Milestone 5a tests.
+- **Next step**: Build `AndroidClockModule`, `UsageBootstrapHintReader`, `TrackingEngine`, `ScrollixAccessibilityService`, and unit/Robolectric tests.
