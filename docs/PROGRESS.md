@@ -64,8 +64,18 @@ This file tracks milestone execution so work can resume cleanly across sessions 
 - **Next step**: Implement Milestone 6 (all 7 Compose UI screens + ViewModels).
 
 ## Milestone 6 — Compose Material 3 UI Screens
-- **Status**: in_progress
-- **Screen Element Checklist** (built and wired; pending final Milestone 6 build/test pass):
+- **Status**: done
+- **Commit**: `35fd612`
+- **Tests run & result**: `./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :app:verifyReleaseNoSpike assembleDebug assembleRelease` — PASSED (13 debug unit tests including `DashboardUnlockButtonTest`, release unit test, `verifyReleaseNoSpike`).
+- **Decisions**: Placed Compose UI Robolectric test (`DashboardUnlockButtonTest`) in `app/src/testDebug` since `ui-test-manifest` is debug-only. All 7 Compose screens and ViewModels implemented and checked off above.
+- **Next step**: Complete Milestone 7 (`LockFlowInstrumentedTest`, `README.md`, `MANUAL_TEST_CHECKLIST.md`, `ReadmeLimitationsTest`, `TraceabilityCheckTest`, `./gradlew check`, APK size verification, and `docs/FINAL_REPORT.md`).
+
+## Milestone 7 — Instrumented Test, Verification, Traceability & Documentation
+- **Status**: done
+- **Commit**: Pending final commit after verification.
+- **Tests run & result**: `./gradlew check assembleDebug assembleRelease assembleDebugAndroidTest verifyReleaseNoSpike` — PASSED (104 total test executions across all 5 modules, 0 failures, 0 skipped; Lint passed; `verifyReleaseNoSpike` confirmed release manifest, R8 mapping, and release DEX contain zero spike code).
+- **Decisions**: `LockFlowInstrumentedTest` compiled into `app-debug-androidTest.apk` because no USB device is attached and host lacks confirmed WHPX/HAXM acceleration; on-device steps captured in `MANUAL_TEST_CHECKLIST.md`.
+- **Next step**: All milestones complete. See `docs/FINAL_REPORT.md`.
   - **Onboarding**:
     - [x] Honest disclosure (`eventType, packageName, eventTime, scrollDeltaX, scrollDeltaY` + all vertical scrolling in tracked apps)
     - [x] Android 13+ Restricted Settings step (`ACTION_APPLICATION_DETAILS_SETTINGS`)

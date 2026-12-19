@@ -182,6 +182,20 @@ val verifyReleaseNoSpike by tasks.registering {
                 "Release R8 mapping contains debug-only warning logic: warningIfBothEnabled"
             }
         }
+        val dexDir = layout.buildDirectory.dir("intermediates/dex/release/minifyReleaseWithR8").get().asFile
+        if (dexDir.exists()) {
+            dexDir.walkTopDown().filter { it.isFile && it.extension == "dex" }.forEach { dexFile ->
+                val bytesText = dexFile.readBytes().toString(Charsets.ISO_8859_1)
+                forbidden.forEach { token ->
+                    check(!bytesText.contains(token)) {
+                        "Release DEX ${dexFile.name} contains forbidden debug-spike string: $token"
+                    }
+                }
+                check(!bytesText.contains("warningIfBothEnabled")) {
+                    "Release DEX ${dexFile.name} contains debug-only warning logic: warningIfBothEnabled"
+                }
+            }
+        }
     }
 }
 

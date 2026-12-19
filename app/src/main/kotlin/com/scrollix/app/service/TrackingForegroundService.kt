@@ -1,10 +1,12 @@
 package com.scrollix.app.service
 
+import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import androidx.core.app.ServiceCompat
 import com.scrollix.app.notification.NotificationHelper
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.core.data.repository.MaintenanceRepository
@@ -34,6 +36,8 @@ class TrackingForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    // AGP 8.7.2 Lint ForegroundServiceType detector does not recognize "specialUse" declared in AndroidManifest.xml.
+    @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_SNOOZE_BREAK) {
             trackingEngine.snoozeBreakReminder(snoozeMin = 10)
@@ -41,15 +45,12 @@ class TrackingForegroundService : Service() {
         }
 
         val notification = notificationHelper.buildServiceNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NotificationHelper.ID_SERVICE,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
-            startForeground(NotificationHelper.ID_SERVICE, notification)
+            0
         }
+        ServiceCompat.startForeground(this, NotificationHelper.ID_SERVICE, notification, fgsType)
 
         serviceScope.launch {
             runCatching { maintenanceRepository.runMaintenance() }
