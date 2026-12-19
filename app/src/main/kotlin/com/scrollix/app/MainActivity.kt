@@ -2,6 +2,7 @@ package com.scrollix.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -114,6 +115,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+        findViewById<View>(android.R.id.content)?.filterTouchesWhenObscured = true
     }
 
     override fun onNewIntent(intent: Intent) {

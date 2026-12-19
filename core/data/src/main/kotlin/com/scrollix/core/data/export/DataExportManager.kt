@@ -75,19 +75,43 @@ class DataExportManager @Inject constructor(
         sb.appendLine("section,date,package_name,effective_ms,accessibility_ms,system_ms,scroll_count,tracking_gap_ms,reason,note")
         payload.dailyUsage.forEach { u ->
             val eff = EffectiveUsageCalculator.effectiveForegroundMs(u)
-            sb.appendLine("daily_usage,${u.date},${u.packageName},$eff,${u.accessibilityMs},${u.systemMs ?: ""},${u.scrollCount},${u.trackingGapMs},,")
+            sb.appendLine(
+                "daily_usage,${escapeCsvCell(u.date)},${escapeCsvCell(u.packageName)},$eff,${u.accessibilityMs},${u.systemMs ?: ""},${u.scrollCount},${u.trackingGapMs},,",
+            )
         }
         payload.unlockReasons.forEach { r ->
-            val safeNote = (r.note ?: "").replace("\"", "\"\"")
-            sb.appendLine("unlock_reason,${r.date},${r.packageName},,,,,,${r.reason.name},\"$safeNote\"")
+            val safeNote = escapeCsvCell(r.note ?: "")
+            sb.appendLine(
+                "unlock_reason,${escapeCsvCell(r.date)},${escapeCsvCell(r.packageName)},,,,,,${escapeCsvCell(r.reason.name)},$safeNote",
+            )
         }
         payload.baselines.forEach { b ->
-            sb.appendLine("baseline,${b.finalizedOn},${b.packageName},${b.avgDailyMs},,,${b.avgDailyScrolls},,,unavailable=${b.unavailable}")
+            sb.appendLine(
+                "baseline,${escapeCsvCell(b.finalizedOn)},${escapeCsvCell(b.packageName)},${b.avgDailyMs},,,${b.avgDailyScrolls},,,unavailable=${b.unavailable}",
+            )
         }
         payload.weeklyReports.forEach { w ->
-            sb.appendLine("weekly_report,${w.weekStart},,${w.totalMs},,,${w.scrollsAvoided ?: ""},,focusMs=${w.focusMs},savedMs=${w.savedMs ?: ""}")
+            sb.appendLine(
+                "weekly_report,${escapeCsvCell(w.weekStart)},,${w.totalMs},,,${w.scrollsAvoided ?: ""},,focusMs=${w.focusMs},savedMs=${w.savedMs ?: ""}",
+            )
         }
         return sb.toString()
+    }
+
+    internal fun escapeCsvCell(raw: String): String {
+        val singleLine = raw.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+        val trimmedLeading = singleLine.trimStart()
+        val neutralized = if (trimmedLeading.isNotEmpty() && trimmedLeading[0] in FORMULA_TRIGGER_CHARS) {
+            "'$singleLine"
+        } else {
+            singleLine
+        }
+        val escaped = neutralized.replace("\"", "\"\"")
+        return "\"$escaped\""
+    }
+
+    companion object {
+        private val FORMULA_TRIGGER_CHARS = setOf('=', '+', '-', '@', '\t', '\r')
     }
 }
 

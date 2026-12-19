@@ -1,5 +1,6 @@
 package com.scrollix.app.ui.settings
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.ViewModel
@@ -172,6 +173,7 @@ class SettingsViewModel @Inject constructor(
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri("Scrollix Export", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             onShareIntentReady(Intent.createChooser(shareIntent, "Export Scrollix Data"))

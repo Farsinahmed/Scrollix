@@ -136,4 +136,30 @@ class MaintenanceAndExportTest {
         exporter.cleanupTempExports()
         assertFalse(json.exists())
     }
+
+    @Test
+    fun `exportNeutralizesCsvFormulaAndNewlineInjection`() = runTest {
+        val formulaPayloads = listOf(
+            "=cmd|'/C calc'!A0",
+            "+1+1",
+            "-2+3",
+            "@SUM(1,1)",
+            "\t=1",
+            " =HYPERLINK(\"http://evil\",\"click\")",
+        )
+        formulaPayloads.forEach { raw ->
+            val escaped = exporter.escapeCsvCell(raw)
+            assertFalse("Newline leaked in CSV cell: $escaped", escaped.contains('\n') || escaped.contains('\r'))
+            val unquoted = escaped.removeSurrounding("\"")
+            val trimmed = unquoted.trimStart()
+            assertFalse(
+                "Unescaped formula prefix in CSV cell: $escaped",
+                trimmed.startsWith("=") || trimmed.startsWith("+") || trimmed.startsWith("-") || trimmed.startsWith("@") || trimmed.startsWith("\t"),
+            )
+            assertTrue("Formula payload not neutralized with leading apostrophe: $escaped", unquoted.startsWith("'"))
+        }
+        val multiline = exporter.escapeCsvCell("line1\r\n=1+1")
+        assertFalse(multiline.contains('\n') || multiline.contains('\r'))
+        assertEquals("\"\"\"normal\"\" note\"", exporter.escapeCsvCell("\"normal\" note"))
+    }
 }

@@ -25,6 +25,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,10 +54,15 @@ fun UnlockScreen(
 
     var selectedReason by remember { mutableStateOf<UnlockReasonType?>(null) }
     var otherNote by remember { mutableStateOf("") }
+    var authPromptActive by remember { mutableStateOf(false) }
+    val latestFlowState by rememberUpdatedState(state.flowState)
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && state.flowState != UnlockFlowState.UNLOCKED) {
+            if (event == Lifecycle.Event.ON_STOP &&
+                !authPromptActive &&
+                latestFlowState != UnlockFlowState.UNLOCKED
+            ) {
                 viewModel.discardOnLeave()
                 onCancelToHome()
             } else if (event == Lifecycle.Event.ON_RESUME) {
@@ -115,17 +121,25 @@ fun UnlockScreen(
                     Button(
                         onClick = {
                             if (activity != null) {
+                                authPromptActive = true
                                 DeviceAuthHelper.authenticate(
                                     activity = activity,
                                     title = "Unlock ${state.appLabel}",
                                     subtitle = "Confirm device credential to continue",
-                                    onSuccess = { viewModel.onAuthSucceeded() },
+                                    onSuccess = {
+                                        authPromptActive = false
+                                        viewModel.onAuthSucceeded()
+                                    },
                                     onFailed = { viewModel.onAuthFailed() },
                                     onCancelled = {
+                                        authPromptActive = false
                                         viewModel.onAuthCancelled()
                                         onCancelToHome()
                                     },
-                                    onLockedOut = { msg -> viewModel.onAuthLockedOut(msg) },
+                                    onLockedOut = { msg ->
+                                        authPromptActive = false
+                                        viewModel.onAuthLockedOut(msg)
+                                    },
                                 )
                             }
                         },

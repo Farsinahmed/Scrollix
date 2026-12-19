@@ -49,6 +49,7 @@ class AppLimitsViewModel @Inject constructor(
 
     private val messageFlow = MutableStateFlow<String?>(null)
     private val blockedFlow = MutableStateFlow(false)
+    private var pendingAction: ProtectedAction? = null
     private var pendingProtectedBlock: (suspend () -> Unit)? = null
     private val authRequestCounter = MutableStateFlow(0)
 
@@ -70,18 +71,20 @@ class AppLimitsViewModel @Inject constructor(
             AppLimitRowState(app, mode)
         }
         val pendingAuthCallback: (() -> Unit)? = pendingProtectedBlock?.let { block ->
+            val act = pendingAction ?: ProtectedAction.RAISE_LIMIT
             {
                 viewModelScope.launch {
                     settingsGateHolder.gate.grantSession()
                     val res = settingsGateHolder.gate.executeProtected(
-                        ProtectedAction.RAISE_LIMIT,
+                        act,
                         DeviceAuthHelper.isDeviceSecure(context),
                     ) { block() }
                     pendingProtectedBlock = null
+                    pendingAction = null
                     authRequestCounter.value += 1
                     if (res.isSuccess) {
                         trackingEngine.onLimitsOrSettingsChanged()
-                        messageFlow.value = "Limit updated"
+                        messageFlow.value = "Saved"
                     }
                 }
             }
@@ -132,6 +135,7 @@ class AppLimitsViewModel @Inject constructor(
                 messageFlow.value = "Saved"
             }
             GateDecision.RequiresBiometric -> {
+                pendingAction = action
                 pendingProtectedBlock = writeBlock
                 authRequestCounter.value += 1
             }
@@ -142,6 +146,7 @@ class AppLimitsViewModel @Inject constructor(
     }
 
     fun clearAuthRequest() {
+        pendingAction = null
         pendingProtectedBlock = null
         authRequestCounter.value += 1
     }
