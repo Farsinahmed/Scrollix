@@ -25,7 +25,7 @@ All checks executed via `./gradlew check assembleDebug assembleRelease assembleD
 - **`:app:testReleaseUnitTest`**: 14 tests passed (`AccessibilityEventExtractionTest`: 1, `AccessibilityEventPolicyTest`: 2, `DebugWarningProviderReleaseTest`: 1, `OverlayAndUnlockFlowTest`: 4, `ReadmeLimitationsTest`: 1, `ReleaseManifestHygieneTest`: 2, `TraceabilityCheckTest`: 1, `TrackingEngineTest`: 2).
 - **Total test executions**: **104 passed, 0 failed, 0 skipped**.
 - **`:app:lintDebug` & `:app:verifyReleaseNoSpike`**: PASSED. Verified zero occurrences of `com.scrollix.app.spike`, `SpikeAccessibilityService`, `SpikeScreen`, `DebugSpikeActivity`, and `warningIfBothEnabled` across the release merged manifest, R8 mapping, and release DEX bytecode.
-- **Instrumented test (`LockFlowInstrumentedTest`)**: Compiled via `./gradlew assembleDebugAndroidTest` (`app-debug-androidTest.apk`). On-device `connectedDebugAndroidTest` could not run here because no USB Android device was attached and the host runs under a nested hypervisor without confirmed WHPX/HAXM emulator acceleration.
+- **Instrumented test (`LockFlowInstrumentedTest`)**: Executed via `.\gradlew.bat connectedDebugAndroidTest` against the local WHPX-accelerated Android 14 (`scrollix_api34`, `google_apis/x86_64`) emulator — `:app:connectedDebugAndroidTest` passed **1/1** (`LockFlowInstrumentedTest#simulatedScrollsTriggerFocusOverlay`), and `:core:data` / `:core:database` passed with 0 instrumented tests (`core/database/build.gradle.kts` includes `androidTestImplementation(libs.androidx.test.runner)`). Full 4-app physical-device checks remain in `MANUAL_TEST_CHECKLIST.md`.
 
 ## 3. Output Artifacts & APK Sizes
 - **Debug APK**: `app/build/outputs/apk/debug/app-debug.apk` — **63,823,817 bytes (60.87 MB)**
@@ -56,4 +56,4 @@ adb install -r app\build\outputs\apk\release\app-release.apk
    and configure `scrollix.keystore.*` in `local.properties` or environment variables.
 2. **Run the Device Spike** (`docs/SPIKE_INSTRUCTIONS.md`) using the debug APK (`Scrollix Spike (debug only)`), paste results into `docs/SPIKE_RESULTS.md`, and adjust `AppCatalog.kt` defaults if needed.
 3. **Run the Manual Test Checklist** (`MANUAL_TEST_CHECKLIST.md`) on a physical Android 13/14 phone (including restricted settings, overlay rotation, direct return to unlocked app, 10-minute re-lock, screen-off pause, brand battery kill recovery, clock-tamper test, and weekly report).
-4. **Optional USB instrumented run**: Connect your phone with USB debugging enabled and run `.\gradlew.bat connectedDebugAndroidTest`.
+4. **Optional USB instrumented run**: Connect your phone with USB debugging enabled and run `.\gradlew.bat connectedDebugAndroidTest` (already verified on the local Android 14 `scrollix_api34` emulator).

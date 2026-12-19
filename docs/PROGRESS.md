@@ -123,4 +123,12 @@ This file tracks milestone execution so work can resume cleanly across sessions 
     - [x] Simulate scroll events tool
     - [x] 20-second Scroll calibration (`GOOD`/`APPROXIMATE`/`UNRELIABLE`)
     - [x] 20-second Event Diagnostics (`TYPE_WINDOW_STATE_CHANGED`, `TYPE_VIEW_SCROLLED`, `VERTICAL`/`HORIZONTAL`/`UNKNOWN`, `min`/`max |dy|`)
-- **Next step**: Verify Milestone 6 build & tests, commit, then start Milestone 7.
+- **Next step**: Milestone 7 complete and verified on local Android 34 emulator (`scrollix_api34`).
+
+## Milestone 7 & Local Emulator Execution (`scrollix_api34`)
+- **Status**: Done
+- **Checks & Verification**:
+  - `.\gradlew.bat connectedDebugAndroidTest` on local Android 14 (`API 34`, `google_apis/x86_64`, WHPX) AVD `scrollix_api34`: PASSED (`:app:connectedDebugAndroidTest` 1/1 passed: `LockFlowInstrumentedTest#simulatedScrollsTriggerFocusOverlay`; fixed missing `androidTestImplementation(libs.androidx.test.runner)` in `core/database/build.gradle.kts`).
+  - Installed `app\build\outputs\apk\debug\app-debug.apk` onto `emulator-5554` (`com.scrollix.app.debug`) and cold-launched `com.scrollix.app.debug/com.scrollix.app.MainActivity` cleanly (`mCurrentFocus` confirmed foreground).
+- **Decisions & Deviations**:
+  - Instagram, Facebook, and Snapchat are absent on `google_apis/x86_64` (only stock `com.google.android.youtube` is preinstalled), so real multi-app calibration and full manual checklist execution stay in `MANUAL_TEST_CHECKLIST.md`.
