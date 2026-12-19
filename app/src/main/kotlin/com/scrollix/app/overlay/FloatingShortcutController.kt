@@ -2,6 +2,7 @@ package com.scrollix.app.overlay
 
 import android.accessibilityservice.AccessibilityService
 import android.animation.ValueAnimator
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
@@ -476,7 +478,6 @@ class FloatingShortcutController(
             minimumHeight = dp(44)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f)
             setOnClickListener {
-                hidePopupOnly()
                 launchMainActivity()
             }
         }
@@ -647,7 +648,7 @@ class FloatingShortcutController(
 
     private fun launchMainActivity() {
         val intent = Intent(service, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val pi = PendingIntent.getActivity(
             service,
@@ -655,7 +656,18 @@ class FloatingShortcutController(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        runCatching { pi.send() }
+        val launched = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val opts = ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                .toBundle()
+            runCatching { pi.send(service, 0, null, null, null, null, opts) }.isSuccess
+        } else {
+            runCatching { pi.send() }.isSuccess
+        }
+        if (!launched) {
+            runCatching { service.startActivity(intent) }
+        }
+        hidePopupOnly()
     }
 
     private fun formatCompactMinutes(ms: Long): String {
