@@ -99,4 +99,17 @@ class AccessibilityEventPolicyTest {
                 }
         }
     }
+
+    @Test
+    fun `browserUrlReaderRestrictsInspectionToKnownBrowsers`() {
+        val files = listOf(
+            File("src/main/kotlin/com/scrollix/app/accessibility/BrowserUrlReader.kt"),
+            File("app/src/main/kotlin/com/scrollix/app/accessibility/BrowserUrlReader.kt"),
+        ).filter { it.exists() }
+        assertTrue(files.isNotEmpty())
+        val text = files.first().readText()
+        assertTrue(text.contains("WebBrowserCatalog.isBrowser"))
+        assertTrue(text.contains("WebHostMatcher.matchTrackedAppForUrl"))
+        assertFalse("BrowserUrlReader must never log URLs", text.contains("android.util.Log"))
+    }
 }

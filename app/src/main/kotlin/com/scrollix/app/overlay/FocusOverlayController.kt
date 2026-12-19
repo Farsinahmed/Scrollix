@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -239,33 +240,83 @@ class FocusOverlayController(
 
         val container = LinearLayout(uiContext).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#FF0F1218"))
-            setPadding(48, 48, 48, 48)
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F5141821"))
+                cornerRadius = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    20f,
+                    uiContext.resources.displayMetrics,
+                )
+                setStroke(
+                    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1f, uiContext.resources.displayMetrics).toInt(),
+                    Color.parseColor("#44FFFFFF"),
+                )
+            }
+            val padPx = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                20f,
+                uiContext.resources.displayMetrics,
+            ).toInt()
+            setPadding(padPx, padPx, padPx, padPx)
         }
 
+        val maxCardWidthPx = minOf(
+            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 320f, uiContext.resources.displayMetrics).toInt(),
+            (uiContext.resources.displayMetrics.widthPixels * 0.88f).toInt(),
+        )
+
         val titleView = TextView(uiContext).apply {
-            text = "$appLabel is in Focus Lock"
+            text = "$appLabel limit reached"
             setTextColor(Color.WHITE)
-            textSize = 22f
+            textSize = 18f
             gravity = Gravity.CENTER
+            width = maxCardWidthPx
         }
 
         val subtitleView = TextView(uiContext).apply {
             text = primaryMessage
             setTextColor(Color.parseColor("#FFD2D6DF"))
-            textSize = 15f
+            textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 12)
+            setPadding(0, 12, 0, 6)
         }
         statusMessageView = subtitleView
 
         val hintView = TextView(uiContext).apply {
             text = UnlockLaunchDecision.IN_APP_HINT_TEXT
             setTextColor(Color.parseColor("#FF9BA3B4"))
-            textSize = 13f
+            textSize = 12f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 36)
+            setPadding(0, 0, 0, 20)
+        }
+
+        val buttonRow = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        val btnGapPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            12f,
+            uiContext.resources.displayMetrics,
+        ).toInt()
+
+        val closeBtn = Button(uiContext).apply {
+            text = "Close"
+            contentDescription = "Close $appLabel and return to home screen"
+            minimumHeight = minTouchPx
+            minimumWidth = minTouchPx
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginEnd = btnGapPx
+            }
+            setOnClickListener {
+                hide()
+                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            }
         }
 
         val unlockBtn = Button(uiContext).apply {
@@ -276,22 +327,13 @@ class FocusOverlayController(
             setOnClickListener { onUnlockButtonClicked() }
         }
 
-        val closeBtn = Button(uiContext).apply {
-            text = "Close"
-            contentDescription = "Close $appLabel and return to home screen"
-            minimumHeight = minTouchPx
-            minimumWidth = minTouchPx
-            setOnClickListener {
-                hide()
-                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            }
-        }
+        buttonRow.addView(closeBtn)
+        buttonRow.addView(unlockBtn)
 
         container.addView(titleView)
         container.addView(subtitleView)
         container.addView(hintView)
-        container.addView(unlockBtn)
-        container.addView(closeBtn)
+        container.addView(buttonRow)
 
         runCatching {
             windowManager.addView(container, params)
@@ -344,17 +386,16 @@ class FocusOverlayController(
 
         fun buildOverlayLayoutParams(): WindowManager.LayoutParams =
             WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                PixelFormat.OPAQUE,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                    WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+                PixelFormat.TRANSLUCENT,
             ).apply {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                gravity = Gravity.CENTER
+                dimAmount = 0.45f
             }
     }
 }

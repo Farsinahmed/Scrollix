@@ -176,10 +176,10 @@ private fun DisclosureStep(onAccept: () -> Unit) {
                 "Android delivers window-change events from all apps. Scrollix reads only the app's package name and ignores everything from apps it does not track. No screen content is read.",
             )
             Text(
-                "What Scrollix reads: eventType, packageName, eventTime, scrollDeltaX, and scrollDeltaY for Instagram, YouTube, Facebook, and Snapchat only.",
+                "What Scrollix reads: eventType, packageName, eventTime, scrollDeltaX, and scrollDeltaY for Instagram, YouTube, Facebook, and Snapchat. In supported web browsers only, Scrollix checks the address bar in memory to detect youtube.com or instagram.com.",
             )
             Text(
-                "What Scrollix NEVER collects: on-screen text, view IDs, node trees, usernames, videos watched, or network traffic. Without reading content, all vertical scrolling in tracked apps (home feed, comments, Reels/Shorts) is counted as approximate scrolls.",
+                "What Scrollix NEVER collects: non-browser screen content, other websites' URLs, browsing history, usernames, videos watched, or network traffic. Raw URLs are never saved or logged. Without reading feed content, all vertical scrolling in tracked apps is counted as approximate scrolls.",
             )
             Text("All data stays offline on this device.")
             Button(onClick = onAccept, modifier = Modifier.fillMaxWidth()) {

@@ -29,17 +29,20 @@ class NotificationHelper @Inject constructor(
             NotificationChannel(CHANNEL_SERVICE, "Background Tracking", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Low-priority persistent notification while Scrollix tracking keep-alive is active."
             },
-            NotificationChannel(CHANNEL_WARNINGS, "Usage Warnings", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Alerts at 50%, 80%, 90%, and 100% of daily app limits."
+            NotificationChannel(CHANNEL_WARNINGS, "Usage Warnings", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Heads-up alerts at 50%, 80%, 90%, and 100% of daily app limits."
+                enableVibration(true)
             },
             NotificationChannel(CHANNEL_BREAK, "Scroll Break Reminders", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Heads-up reminders after continuous scrolling."
+                enableVibration(true)
             },
             NotificationChannel(CHANNEL_REPORT, "Weekly Digital Report", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Sunday summary of time saved, scrolls avoided, and focus hours."
             },
             NotificationChannel(CHANNEL_UNLOCK, "Unlock", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Fallback notification to open the Scrollix unlock screen."
+                enableVibration(true)
             },
         )
         manager.createNotificationChannels(channels)
@@ -73,6 +76,9 @@ class NotificationHelper @Inject constructor(
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("$appLabel limit at $thresholdPct%")
             .setContentText("You've already completed $thresholdPct% of your $appLabel limit.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(dashboardPendingIntent())
             .build()
@@ -96,6 +102,8 @@ class NotificationHelper @Inject constructor(
             .setContentTitle("Take a short break")
             .setContentText("You've been scrolling $appLabel continuously for 15 minutes.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(dashboardPendingIntent())
             .addAction(0, "Snooze 10m", snoozePendingIntent)
@@ -124,6 +132,8 @@ class NotificationHelper @Inject constructor(
             .setContentTitle("Unlock $appLabel")
             .setContentText("Tap to authenticate and set your intention.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(unlockPendingIntent)
             .addAction(0, "Unlock $appLabel", unlockPendingIntent)
@@ -149,10 +159,10 @@ class NotificationHelper @Inject constructor(
 
     companion object {
         const val CHANNEL_SERVICE = "scrollix_service"
-        const val CHANNEL_WARNINGS = "scrollix_warnings"
-        const val CHANNEL_BREAK = "scrollix_break"
+        const val CHANNEL_WARNINGS = "scrollix_warnings_v2"
+        const val CHANNEL_BREAK = "scrollix_break_v2"
         const val CHANNEL_REPORT = "scrollix_report"
-        const val CHANNEL_UNLOCK = "scrollix_unlock"
+        const val CHANNEL_UNLOCK = "scrollix_unlock_v2"
 
         const val ID_SERVICE = 1001
         const val ID_WEEKLY_REPORT = 1002

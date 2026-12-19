@@ -102,16 +102,18 @@ class OverlayAndUnlockFlowTest {
     }
 
     @Test
-    fun `overlayLayoutParamsNeverIncludeNotTouchableAndCoverCutoutOpaque`() {
+    fun `overlayLayoutParamsNeverIncludeNotTouchableAndUseCompactPopupCard`() {
         val params = FocusOverlayController.buildOverlayLayoutParams()
         assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, params.type)
-        assertEquals(PixelFormat.OPAQUE, params.format)
-        assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, params.layoutInDisplayCutoutMode)
+        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, params.width)
+        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, params.height)
+        assertEquals(android.view.Gravity.CENTER, params.gravity)
+        assertEquals(PixelFormat.TRANSLUCENT, params.format)
         assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-        assertTrue((params.flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN) != 0)
-        assertTrue((params.flags and WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) != 0)
+        assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
         assertTrue((params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0)
         assertTrue((params.flags and WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED) != 0)
+        assertTrue((params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0)
     }
 
     @Test

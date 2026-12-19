@@ -156,4 +156,56 @@ class TrackingEngineTest {
 
         assertTrue(AppCatalog.YOUTUBE_PACKAGE in host.shownOverlays)
     }
+
+    @Test
+    fun `webYoutubeInChromeCountsAndTriggersPopupAndHidesOnOtherUrl`() = runTest {
+        val host = FakeHost()
+        settings.setSkipObserveBaseline(true)
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.YOUTUBE_PACKAGE, timeLimitMin = 60, scrollLimit = 2)
+
+        val chrome = "com.android.chrome"
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        engine.onWindowStateChangedSuspend(chrome, null, elapsed.ms, resolvedWebTargetPackage = AppCatalog.YOUTUBE_PACKAGE)
+
+        assertFalse(engine.canDropScrollEventImmediately(chrome))
+        elapsed.ms += 500L
+        engine.onScrollSampleSuspend(ScrollSample(chrome, elapsed.ms, 0, 120))
+        elapsed.ms += 500L
+        engine.onScrollSampleSuspend(ScrollSample(chrome, elapsed.ms, 0, 120))
+
+        assertTrue(AppCatalog.YOUTUBE_PACKAGE in host.shownOverlays)
+
+        // Switching tab to non-tracked site ends session and hides overlay.
+        val hidesBefore = host.hideCount
+        engine.onBrowserUrlResolvedSuspend(chrome, null)
+        assertTrue(host.hideCount > hidesBefore)
+        assertTrue(engine.canDropScrollEventImmediately(chrome))
+
+        val usage = usageRepo.getUsageForDate("2026-12-10").firstOrNull { it.packageName == AppCatalog.YOUTUBE_PACKAGE }
+        assertNotNull(usage)
+        assertEquals(2, usage!!.scrollCount)
+    }
+
+    @Test
+    fun `selfOverlayWindowChangeDoesNotTriggerFlickerHide`() = runTest {
+        val host = FakeHost()
+        settings.setSkipObserveBaseline(true)
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.YOUTUBE_PACKAGE, timeLimitMin = 60, scrollLimit = 2)
+
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        engine.onWindowStateChangedSuspend(AppCatalog.YOUTUBE_PACKAGE, null, elapsed.ms)
+        elapsed.ms += 500L
+        engine.onScrollSampleSuspend(ScrollSample(AppCatalog.YOUTUBE_PACKAGE, elapsed.ms, 0, 120))
+        elapsed.ms += 500L
+        engine.onScrollSampleSuspend(ScrollSample(AppCatalog.YOUTUBE_PACKAGE, elapsed.ms, 0, 120))
+        assertTrue(AppCatalog.YOUTUBE_PACKAGE in host.shownOverlays)
+
+        val hidesBefore = host.hideCount
+        com.scrollix.app.overlay.MainActivityForegroundTracker.setForeground(false)
+        engine.onWindowStateChangedSuspend(context.packageName, null, elapsed.ms + 50L)
+        assertEquals(hidesBefore, host.hideCount)
+        assertEquals(AppCatalog.YOUTUBE_PACKAGE, engine.liveState.value.activeSupportedPackage)
+    }
 }

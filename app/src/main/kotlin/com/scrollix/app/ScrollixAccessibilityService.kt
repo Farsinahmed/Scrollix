@@ -9,12 +9,15 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import com.scrollix.app.accessibility.BrowserUrlReader
 import com.scrollix.app.notification.NotificationHelper
 import com.scrollix.app.overlay.FocusOverlayController
+import com.scrollix.app.overlay.MainActivityForegroundTracker
 import com.scrollix.app.service.TrackingForegroundService
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingHost
 import com.scrollix.core.model.ScrollSample
+import com.scrollix.core.model.WebBrowserCatalog
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -29,6 +32,9 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
 
     private var overlayController: FocusOverlayController? = null
 
+    private var scrollEventsEnabledFlag: Boolean = true
+    private var browserContentEventsEnabledFlag: Boolean = false
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         overlayController = FocusOverlayController(
@@ -37,7 +43,9 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
             notificationHelper = notificationHelper,
             spikeOverlayLaunchSupported = null,
         )
-        setScrollEvents(true)
+        scrollEventsEnabledFlag = true
+        browserContentEventsEnabledFlag = false
+        updateServiceEventTypes()
         trackingEngine.onHostConnected(this)
         startOptionalKeepAliveService()
     }
@@ -50,11 +58,29 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
         if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             if (trackingEngine.canDropScrollEventImmediately(pkg)) return
             val sample = extractScrollSample(pkg!!, event)
-            trackingEngine.onScrollSample(sample)
+            if (trackingEngine.needsBrowserProbeOnScroll(pkg)) {
+                val webPkg = BrowserUrlReader.resolveTrackedWebPackage(this, pkg)
+                trackingEngine.onBrowserUrlAndScrollSample(pkg, webPkg, sample)
+            } else {
+                trackingEngine.onScrollSample(sample)
+            }
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (pkg.isNullOrBlank()) return
+            if (pkg == packageName && !MainActivityForegroundTracker.isMainActivityForeground) {
+                return
+            }
             val elapsedMs = event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
-            trackingEngine.onWindowStateChanged(pkg, resolveActiveImePackage(), elapsedMs)
+            val resolvedWebPkg = if (WebBrowserCatalog.isBrowser(pkg)) {
+                BrowserUrlReader.resolveTrackedWebPackage(this, pkg)
+            } else {
+                null
+            }
+            trackingEngine.onWindowStateChanged(pkg, resolveActiveImePackage(), elapsedMs, resolvedWebPkg)
+        } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (WebBrowserCatalog.isBrowser(pkg)) {
+                val resolvedWebPkg = BrowserUrlReader.resolveTrackedWebPackage(this, pkg)
+                trackingEngine.onBrowserUrlResolved(pkg!!, resolvedWebPkg)
+            }
         }
     }
 
@@ -82,9 +108,24 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     }
 
     override fun setScrollEvents(enabled: Boolean) {
+        if (scrollEventsEnabledFlag != enabled) {
+            scrollEventsEnabledFlag = enabled
+            updateServiceEventTypes()
+        }
+    }
+
+    override fun setBrowserContentEvents(enabled: Boolean) {
+        if (browserContentEventsEnabledFlag != enabled) {
+            browserContentEventsEnabledFlag = enabled
+            updateServiceEventTypes()
+        }
+    }
+
+    private fun updateServiceEventTypes() {
         val info = serviceInfo ?: return
         val types = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-            (if (enabled) AccessibilityEvent.TYPE_VIEW_SCROLLED else 0)
+            (if (scrollEventsEnabledFlag) AccessibilityEvent.TYPE_VIEW_SCROLLED else 0) or
+            (if (browserContentEventsEnabledFlag) AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED else 0)
         if (info.eventTypes != types) {
             info.eventTypes = types
             serviceInfo = info

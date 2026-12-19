@@ -101,4 +101,31 @@ class ForegroundWindowStateMachineTest {
         assertTrue(sm.onScrollEventPackage(AppCatalog.YOUTUBE_PACKAGE).countThisScroll)
         assertFalse(sm.onScrollEventPackage(AppCatalog.INSTAGRAM_PACKAGE).countThisScroll)
     }
+
+    @Test
+    fun `browser url resolves web youtube and instagram and clears on navigation away`() {
+        val sm = ForegroundWindowStateMachine()
+        val chrome = "com.android.chrome"
+
+        val ytStart = sm.onWindowStateChanged(chrome, ime, 1_000L, resolvedWebTargetPackage = AppCatalog.YOUTUBE_PACKAGE)
+        assertEquals(AppCatalog.YOUTUBE_PACKAGE, ytStart.activeSupportedPackage)
+        assertTrue(ytStart.scrollEventsEnabled)
+        assertTrue(ytStart.browserContentEventsEnabled)
+
+        val chromeScroll = sm.onScrollEventPackage(chrome)
+        assertTrue(chromeScroll.countThisScroll)
+        assertEquals(AppCatalog.YOUTUBE_PACKAGE, sm.resolveAttributedPackage(chrome))
+
+        // Navigate tab in Chrome to Instagram Web
+        val igWeb = sm.onBrowserUrlTargetChanged(chrome, AppCatalog.INSTAGRAM_PACKAGE)
+        assertEquals(AppCatalog.INSTAGRAM_PACKAGE, igWeb.activeSupportedPackage)
+        assertEquals(AppCatalog.YOUTUBE_PACKAGE, igWeb.endedSupportedPackage)
+
+        // Navigate tab away to unrelated site
+        val otherSite = sm.onBrowserUrlTargetChanged(chrome, null)
+        assertNull(otherSite.activeSupportedPackage)
+        assertEquals(AppCatalog.INSTAGRAM_PACKAGE, otherSite.endedSupportedPackage)
+        assertFalse(otherSite.scrollEventsEnabled)
+        assertTrue(otherSite.browserContentEventsEnabled)
+    }
 }

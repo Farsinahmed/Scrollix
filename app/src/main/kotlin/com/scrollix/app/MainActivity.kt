@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.lifecycleScope
+import com.scrollix.app.overlay.MainActivityForegroundTracker
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -116,6 +117,17 @@ class MainActivity : FragmentActivity() {
             }
         }
         findViewById<View>(android.R.id.content)?.filterTouchesWhenObscured = true
+    }
+
+    override fun onStart() {
+        super.onStart()
+        MainActivityForegroundTracker.setForeground(true)
+        trackingEngine.onMainActivityForeground()
+    }
+
+    override fun onStop() {
+        MainActivityForegroundTracker.setForeground(false)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

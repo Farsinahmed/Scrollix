@@ -3,9 +3,10 @@ package com.scrollix.core.domain
 import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.BootstrapHint
 import com.scrollix.core.model.NeutralWindowConfig
+import com.scrollix.core.model.WebBrowserCatalog
 
 /**
- * Pure foreground state machine handling UNKNOWN bootstrap, neutral windows, and 600ms exit confirmation.
+ * Pure foreground state machine handling UNKNOWN bootstrap, neutral windows, browser web targets, and 600ms exit confirmation.
  */
 class ForegroundWindowStateMachine {
 
@@ -21,23 +22,31 @@ class ForegroundWindowStateMachine {
         val endedSupportedPackage: String? = null,
         val resolvedFromUnknown: Boolean = false,
         val countThisScroll: Boolean = false,
+        val browserContentEventsEnabled: Boolean = false,
     )
 
     var state: State = State.Unknown
         private set
 
+    var activeBrowserPackage: String? = null
+        private set
+
+    private var activeWebSourceBrowser: String? = null
     private var pendingExitPackage: String? = null
     private var pendingExitDeadlineElapsed: Long = Long.MAX_VALUE
 
     fun enterUnknown(): TransitionResult {
         val previousSupported = currentSupportedPackage()
         state = State.Unknown
+        activeBrowserPackage = null
+        activeWebSourceBrowser = null
         clearPendingExit()
         return TransitionResult(
             state = state,
             scrollEventsEnabled = true,
             activeSupportedPackage = null,
             endedSupportedPackage = previousSupported,
+            browserContentEventsEnabled = false,
         )
     }
 
@@ -48,22 +57,28 @@ class ForegroundWindowStateMachine {
         return when (hint) {
             is BootstrapHint.Supported -> {
                 state = State.Known(hint.packageName)
+                activeBrowserPackage = null
+                activeWebSourceBrowser = null
                 clearPendingExit()
                 TransitionResult(
                     state = state,
                     scrollEventsEnabled = true,
                     activeSupportedPackage = hint.packageName,
                     resolvedFromUnknown = true,
+                    browserContentEventsEnabled = false,
                 )
             }
             BootstrapHint.OtherApp -> {
                 state = State.Known(OTHER_APP_SENTINEL)
+                activeBrowserPackage = null
+                activeWebSourceBrowser = null
                 clearPendingExit()
                 TransitionResult(
                     state = state,
                     scrollEventsEnabled = false,
                     activeSupportedPackage = null,
                     resolvedFromUnknown = true,
+                    browserContentEventsEnabled = false,
                 )
             }
             BootstrapHint.None -> currentSnapshot()
@@ -74,6 +89,7 @@ class ForegroundWindowStateMachine {
         packageName: String,
         activeImePackage: String?,
         nowElapsed: Long,
+        resolvedWebTargetPackage: String? = null,
     ): TransitionResult {
         if (NeutralWindowConfig.isNeutralPackage(packageName, activeImePackage)) {
             if (state == State.Unknown) {
@@ -85,30 +101,54 @@ class ForegroundWindowStateMachine {
         }
 
         val current = state
-        if (AppCatalog.isSupported(packageName)) {
+        val isBrowser = WebBrowserCatalog.isBrowser(packageName)
+        if (isBrowser) {
+            activeBrowserPackage = packageName
+        }
+
+        val effectiveSupported = when {
+            AppCatalog.isSupported(packageName) -> {
+                activeBrowserPackage = null
+                activeWebSourceBrowser = null
+                packageName
+            }
+            isBrowser && resolvedWebTargetPackage != null && AppCatalog.isSupported(resolvedWebTargetPackage) -> {
+                activeWebSourceBrowser = packageName
+                resolvedWebTargetPackage
+            }
+            else -> null
+        }
+
+        if (effectiveSupported != null) {
             val prevSupported = (current as? State.Known)?.packageName?.takeIf { AppCatalog.isSupported(it) }
-            val ended = if (prevSupported != null && prevSupported != packageName) prevSupported else null
-            state = State.Known(packageName)
+            val ended = if (prevSupported != null && prevSupported != effectiveSupported) prevSupported else null
+            state = State.Known(effectiveSupported)
             clearPendingExit()
             return TransitionResult(
                 state = state,
                 scrollEventsEnabled = true,
-                activeSupportedPackage = packageName,
+                activeSupportedPackage = effectiveSupported,
                 endedSupportedPackage = ended,
                 resolvedFromUnknown = current == State.Unknown,
+                browserContentEventsEnabled = activeBrowserPackage != null,
             )
         }
 
-        // Non-neutral unsupported package:
+        // Non-neutral unsupported package (including browser on a non-tracked website):
+        if (!isBrowser) {
+            activeBrowserPackage = null
+        }
         return when (current) {
             State.Unknown -> {
                 state = State.Known(packageName)
+                activeWebSourceBrowser = null
                 clearPendingExit()
                 TransitionResult(
                     state = state,
                     scrollEventsEnabled = false,
                     activeSupportedPackage = null,
                     resolvedFromUnknown = true,
+                    browserContentEventsEnabled = activeBrowserPackage != null,
                 )
             }
             is State.Known -> {
@@ -120,19 +160,76 @@ class ForegroundWindowStateMachine {
                         state = state,
                         scrollEventsEnabled = true,
                         activeSupportedPackage = current.packageName,
+                        browserContentEventsEnabled = activeBrowserPackage != null,
                     )
                 } else {
                     state = State.Known(packageName)
+                    activeWebSourceBrowser = null
                     clearPendingExit()
                     TransitionResult(
                         state = state,
                         scrollEventsEnabled = false,
                         activeSupportedPackage = null,
+                        browserContentEventsEnabled = activeBrowserPackage != null,
                     )
                 }
             }
         }
     }
+
+    fun onBrowserUrlTargetChanged(
+        browserPackage: String,
+        targetSupportedPackage: String?,
+    ): TransitionResult {
+        if (!WebBrowserCatalog.isBrowser(browserPackage)) return currentSnapshot()
+        activeBrowserPackage = browserPackage
+
+        val validTarget = targetSupportedPackage?.takeIf { AppCatalog.isSupported(it) }
+        val prevSupported = currentSupportedPackage()
+        if (validTarget == null) {
+            if (activeWebSourceBrowser != browserPackage || prevSupported == null) {
+                if (state == State.Unknown) {
+                    state = State.Known(browserPackage)
+                }
+                return currentSnapshot()
+            }
+            state = State.Known(browserPackage)
+            activeWebSourceBrowser = null
+            clearPendingExit()
+            return TransitionResult(
+                state = state,
+                scrollEventsEnabled = false,
+                activeSupportedPackage = null,
+                endedSupportedPackage = prevSupported,
+                browserContentEventsEnabled = true,
+            )
+        }
+
+        if (prevSupported == validTarget && activeWebSourceBrowser == browserPackage) {
+            clearPendingExit()
+            return currentSnapshot()
+        }
+
+        val ended = if (prevSupported != null && prevSupported != validTarget) prevSupported else null
+        state = State.Known(validTarget)
+        activeWebSourceBrowser = browserPackage
+        clearPendingExit()
+        return TransitionResult(
+            state = state,
+            scrollEventsEnabled = true,
+            activeSupportedPackage = validTarget,
+            endedSupportedPackage = ended,
+            resolvedFromUnknown = false,
+            browserContentEventsEnabled = true,
+        )
+    }
+
+    fun resolveAttributedPackage(rawPackage: String): String =
+        if (activeWebSourceBrowser != null && rawPackage == activeWebSourceBrowser) {
+            currentSupportedPackage() ?: rawPackage
+        } else {
+            rawPackage
+        }
 
     fun onTick(nowElapsed: Long): TransitionResult {
         val pendingPkg = pendingExitPackage ?: return currentSnapshot()
@@ -141,31 +238,38 @@ class ForegroundWindowStateMachine {
         }
         val ended = currentSupportedPackage()
         state = State.Known(pendingPkg)
+        if (!WebBrowserCatalog.isBrowser(pendingPkg)) {
+            activeBrowserPackage = null
+        }
+        activeWebSourceBrowser = null
         clearPendingExit()
         return TransitionResult(
             state = state,
             scrollEventsEnabled = false,
             activeSupportedPackage = null,
             endedSupportedPackage = ended,
+            browserContentEventsEnabled = activeBrowserPackage != null,
         )
     }
 
     fun onScrollEventPackage(packageName: String): TransitionResult {
+        val attributed = resolveAttributedPackage(packageName)
         val current = state
         return if (current == State.Unknown) {
-            state = State.Known(packageName)
+            state = State.Known(attributed)
             clearPendingExit()
-            val supported = AppCatalog.isSupported(packageName)
+            val supported = AppCatalog.isSupported(attributed)
             TransitionResult(
                 state = state,
                 scrollEventsEnabled = supported,
-                activeSupportedPackage = if (supported) packageName else null,
+                activeSupportedPackage = if (supported) attributed else null,
                 resolvedFromUnknown = true,
                 countThisScroll = supported,
+                browserContentEventsEnabled = activeBrowserPackage != null,
             )
         } else {
             val active = (current as State.Known).packageName
-            val match = AppCatalog.isSupported(packageName) && active == packageName
+            val match = AppCatalog.isSupported(attributed) && active == attributed
             if (match) {
                 clearPendingExit()
             }
@@ -174,6 +278,7 @@ class ForegroundWindowStateMachine {
                 scrollEventsEnabled = AppCatalog.isSupported(active),
                 activeSupportedPackage = active.takeIf { AppCatalog.isSupported(it) },
                 countThisScroll = match,
+                browserContentEventsEnabled = activeBrowserPackage != null,
             )
         }
     }
@@ -181,12 +286,15 @@ class ForegroundWindowStateMachine {
     fun onScreenOff(): TransitionResult {
         val ended = currentSupportedPackage()
         state = State.Unknown
+        activeBrowserPackage = null
+        activeWebSourceBrowser = null
         clearPendingExit()
         return TransitionResult(
             state = state,
             scrollEventsEnabled = false,
             activeSupportedPackage = null,
             endedSupportedPackage = ended,
+            browserContentEventsEnabled = false,
         )
     }
 
@@ -206,6 +314,7 @@ class ForegroundWindowStateMachine {
             state = state,
             scrollEventsEnabled = state == State.Unknown || activeSupported != null,
             activeSupportedPackage = activeSupported,
+            browserContentEventsEnabled = activeBrowserPackage != null,
         )
     }
 

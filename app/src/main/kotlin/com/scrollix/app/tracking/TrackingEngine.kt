@@ -41,6 +41,7 @@ import com.scrollix.core.model.ScrollSample
 import com.scrollix.core.model.ScrollSession
 import com.scrollix.core.model.ScrollThresholdConfig
 import com.scrollix.core.model.TrackedApp
+import com.scrollix.core.model.WebBrowserCatalog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +96,7 @@ data class TrackingLiveState(
 
 interface TrackingHost {
     fun setScrollEvents(enabled: Boolean)
+    fun setBrowserContentEvents(enabled: Boolean) {}
     fun showFocusOverlay(packageName: String)
     fun hideFocusOverlay()
     fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean)
@@ -219,29 +221,70 @@ class TrackingEngine @Inject constructor(
         _liveState.update { it.copy(keepAliveUnavailable = unavailable) }
     }
 
-    fun isScreenCurrentlyInteractive(): Boolean = isScreenInteractive
-
-    fun canDropScrollEventImmediately(packageName: String?): Boolean {
-        if (packageName == null || !AppCatalog.isSupported(packageName)) return true
-        return when (val s = stateMachine.state) {
-            ForegroundWindowStateMachine.State.Unknown -> false
-            is ForegroundWindowStateMachine.State.Known -> s.packageName != packageName
+    fun onMainActivityForeground() {
+        scope.launch {
+            engineMutex.withLock {
+                host?.hideFocusOverlay()
+            }
         }
     }
 
-    fun onWindowStateChanged(packageName: String, activeImePackage: String?, elapsedMs: Long) {
-        scope.launch { onWindowStateChangedSuspend(packageName, activeImePackage, elapsedMs) }
+    fun isScreenCurrentlyInteractive(): Boolean = isScreenInteractive
+
+    fun canDropScrollEventImmediately(packageName: String?): Boolean {
+        if (packageName == null) return true
+        val isSupportedNative = AppCatalog.isSupported(packageName)
+        val isBrowser = WebBrowserCatalog.isBrowser(packageName)
+        if (!isSupportedNative && !isBrowser) return true
+        return when (val s = stateMachine.state) {
+            ForegroundWindowStateMachine.State.Unknown -> false
+            is ForegroundWindowStateMachine.State.Known -> {
+                if (isBrowser) {
+                    !(stateMachine.activeBrowserPackage == packageName && stateMachine.currentSupportedPackage() != null)
+                } else {
+                    s.packageName != packageName
+                }
+            }
+        }
     }
 
-    internal suspend fun onWindowStateChangedSuspend(packageName: String, activeImePackage: String?, elapsedMs: Long) {
+    fun needsBrowserProbeOnScroll(packageName: String?): Boolean =
+        packageName != null &&
+            WebBrowserCatalog.isBrowser(packageName) &&
+            stateMachine.state == ForegroundWindowStateMachine.State.Unknown
+
+    fun onWindowStateChanged(
+        packageName: String,
+        activeImePackage: String?,
+        elapsedMs: Long,
+        resolvedWebTargetPackage: String? = null,
+    ) {
+        scope.launch { onWindowStateChangedSuspend(packageName, activeImePackage, elapsedMs, resolvedWebTargetPackage) }
+    }
+
+    internal suspend fun onWindowStateChangedSuspend(
+        packageName: String,
+        activeImePackage: String?,
+        elapsedMs: Long,
+        resolvedWebTargetPackage: String? = null,
+    ) {
         engineMutex.withLock {
+            if (packageName == context.packageName && !com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground) {
+                return@withLock
+            }
             recordDiagWindowEvent(packageName)
             if (!isScreenInteractive) return@withLock
 
+            val transition = stateMachine.onWindowStateChanged(
+                packageName = packageName,
+                activeImePackage = activeImePackage,
+                nowElapsed = elapsedMs,
+                resolvedWebTargetPackage = resolvedWebTargetPackage,
+            )
             val isNeutral = com.scrollix.core.model.NeutralWindowConfig.isNeutralPackage(packageName, activeImePackage)
-            host?.onForegroundPackageChanged(packageName, isNeutral)
+            val attributedForOverlay = stateMachine.resolveAttributedPackage(packageName)
+            host?.onForegroundPackageChanged(attributedForOverlay, isNeutral)
 
-            val transition = stateMachine.onWindowStateChanged(packageName, activeImePackage, elapsedMs)
             applyStateMachineTransition(transition)
 
             if (stateMachine.hasPendingExit()) {
@@ -249,6 +292,29 @@ class TrackingEngine @Inject constructor(
             } else {
                 exitConfirmJob?.cancel()
             }
+        }
+    }
+
+    fun onBrowserUrlResolved(browserPackage: String, resolvedWebTargetPackage: String?) {
+        scope.launch { onBrowserUrlResolvedSuspend(browserPackage, resolvedWebTargetPackage) }
+    }
+
+    fun onBrowserUrlAndScrollSample(
+        browserPackage: String,
+        resolvedWebTargetPackage: String?,
+        sample: ScrollSample,
+    ) {
+        scope.launch {
+            onBrowserUrlResolvedSuspend(browserPackage, resolvedWebTargetPackage)
+            onScrollSampleSuspend(sample)
+        }
+    }
+
+    internal suspend fun onBrowserUrlResolvedSuspend(browserPackage: String, resolvedWebTargetPackage: String?) {
+        engineMutex.withLock {
+            if (!isScreenInteractive) return@withLock
+            val transition = stateMachine.onBrowserUrlTargetChanged(browserPackage, resolvedWebTargetPackage)
+            applyStateMachineTransition(transition)
         }
     }
 
@@ -267,39 +333,42 @@ class TrackingEngine @Inject constructor(
             }
             if (!transition.countThisScroll) return@withLock
 
-            val settings = settingsDataStore.current()
-            val cfg = buildConfigForApp(sample.packageName, settings)
-            val direction = ScrollDirectionClassifier.classify(sample.dx, sample.dy, cfg.minVerticalDeltaPx)
-            recordDiagScrollSample(sample.packageName, direction, sample.dy)
+            val resolvedPkg = stateMachine.resolveAttributedPackage(sample.packageName)
+            val effectiveSample = if (resolvedPkg == sample.packageName) sample else sample.copy(packageName = resolvedPkg)
 
-            val detector = burstDetectors[sample.packageName] ?: return@withLock
-            val result = detector.onSample(sample, cfg)
+            val settings = settingsDataStore.current()
+            val cfg = buildConfigForApp(effectiveSample.packageName, settings)
+            val direction = ScrollDirectionClassifier.classify(effectiveSample.dx, effectiveSample.dy, cfg.minVerticalDeltaPx)
+            recordDiagScrollSample(effectiveSample.packageName, direction, effectiveSample.dy)
+
+            val detector = burstDetectors[effectiveSample.packageName] ?: return@withLock
+            val result = detector.onSample(effectiveSample, cfg)
             if (result.usedUnknownDirection) {
-                sawUnknownByPkg[sample.packageName] = true
+                sawUnknownByPkg[effectiveSample.packageName] = true
             }
 
             val eval = evaluateClockLocked()
             val effDate = eval.effectiveDate
 
             if (result.countedScrolls > 0) {
-                val key = effDate to sample.packageName
+                val key = effDate to effectiveSample.packageName
                 pendingScrollsByDatePkg[key] = (pendingScrollsByDatePkg[key] ?: 0) + result.countedScrolls
                 updateLiveScrollState()
 
                 val breakIntervalMs = settings.breakReminderMin * 60_000L
                 val gapThresholdMs = settings.breakGapSeconds * 1_000L
                 val sessTick = sessionTracker.onActivity(
-                    packageName = sample.packageName,
+                    packageName = effectiveSample.packageName,
                     dateKey = effDate,
                     nowWallTs = wallClock.nowMs(),
-                    nowElapsedMs = sample.elapsedMs,
+                    nowElapsedMs = effectiveSample.elapsedMs,
                     countedScrolls = result.countedScrolls,
                     gapThresholdMs = gapThresholdMs,
                     breakIntervalMs = breakIntervalMs,
                 )
                 sessTick.closedSession?.let { pendingClosedSessions.add(it) }
                 if (sessTick.triggerBreakReminder) {
-                    triggerBreakReminder(sample.packageName, settings.breakSnoozeMin)
+                    triggerBreakReminder(effectiveSample.packageName, settings.breakSnoozeMin)
                 }
                 // Evaluate scroll limit & smart warnings on EVERY counted scroll.
                 evaluateLimitsAndTimersLocked(effDate)
@@ -366,6 +435,7 @@ class TrackingEngine @Inject constructor(
             unlockExpiryJob?.cancel()
             val transition = stateMachine.onScreenOff()
             host?.setScrollEvents(false)
+            host?.setBrowserContentEvents(false)
             host?.hideFocusOverlay()
             flushInternal(closeOpenSegment = true)
             val eval = evaluateClockLocked()
@@ -399,6 +469,7 @@ class TrackingEngine @Inject constructor(
 
     private suspend fun applyStateMachineTransition(transition: ForegroundWindowStateMachine.TransitionResult) {
         host?.setScrollEvents(transition.scrollEventsEnabled)
+        host?.setBrowserContentEvents(transition.browserContentEventsEnabled)
         val nowElapsed = elapsedClock.nowMs()
         val eval = evaluateClockLocked()
 
@@ -639,7 +710,7 @@ class TrackingEngine @Inject constructor(
 
         val activeFg = currentSegmentPackage
         if (activeFg != null && isScreenInteractive) {
-            if (activeFg in lockedSet) {
+            if (activeFg in lockedSet && !stateMachine.hasPendingExit()) {
                 host?.showFocusOverlay(activeFg)
                 limitTimerJob?.cancel()
                 unlockExpiryJob?.cancel()
