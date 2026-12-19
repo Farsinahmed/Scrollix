@@ -31,8 +31,17 @@ class SettingsDataStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val onboardingPrefs = context.getSharedPreferences("scrollix_onboarding_prefs", Context.MODE_PRIVATE)
+
+    fun isOnboardingCompleteSync(): Boolean =
+        onboardingPrefs.getBoolean(KEY_IS_ONBOARDING_COMPLETE, false)
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        val datastoreDone = prefs[KEY_ONBOARDING_DONE] ?: false
+        val syncDone = isOnboardingCompleteSync()
+        if (datastoreDone && !syncDone) {
+            onboardingPrefs.edit().putBoolean(KEY_IS_ONBOARDING_COMPLETE, true).apply()
+        }
         AppSettings(
             unlockDurationMin = prefs[KEY_UNLOCK_DURATION_MIN] ?: AppSettings.DEFAULT_UNLOCK_DURATION_MIN,
             breakReminderMin = prefs[KEY_BREAK_REMINDER_MIN] ?: AppSettings.DEFAULT_BREAK_REMINDER_MIN,
@@ -49,7 +58,7 @@ class SettingsDataStore @Inject constructor(
             skipObserveBaseline = prefs[KEY_SKIP_OBSERVE] ?: false,
             installTimestampMs = prefs[KEY_INSTALL_TS_MS] ?: 0L,
             installDateKey = prefs[KEY_INSTALL_DATE_KEY] ?: "",
-            onboardingCompleted = prefs[KEY_ONBOARDING_DONE] ?: false,
+            onboardingCompleted = datastoreDone || syncDone,
         )
     }
 
@@ -69,6 +78,7 @@ class SettingsDataStore @Inject constructor(
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
+        onboardingPrefs.edit().putBoolean(KEY_IS_ONBOARDING_COMPLETE, completed).commit()
         context.settingsDataStore.edit { it[KEY_ONBOARDING_DONE] = completed }
     }
 
@@ -189,5 +199,6 @@ class SettingsDataStore @Inject constructor(
         private val KEY_INSTALL_DATE_KEY = stringPreferencesKey("install_date_key")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         private val KEY_SENT_WARNINGS = stringSetPreferencesKey("sent_warnings")
+        private const val KEY_IS_ONBOARDING_COMPLETE = "isOnboardingComplete"
     }
 }

@@ -92,20 +92,25 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             ScrollixTheme {
+                val syncOnboardingDone = remember { settingsDataStore.isOnboardingCompleteSync() }
                 var showSplash by remember { mutableStateOf(pendingUnlockNonce.isNullOrBlank()) }
                 LaunchedEffect(Unit) {
                     if (showSplash) {
-                        delay(700L)
+                        delay(550L)
                         showSplash = false
                     }
                 }
                 val settings by settingsDataStore.settings.collectAsState(initial = null)
-                val loadedSettings = settings
-                if (showSplash || loadedSettings == null) {
+                val resolvedOnboardingDone = if (syncOnboardingDone) {
+                    true
+                } else {
+                    settings?.onboardingCompleted
+                }
+                if (showSplash || resolvedOnboardingDone == null) {
                     ScrollixSplashView()
                 } else {
                     ScrollixAppRoot(
-                        onboardingCompleted = loadedSettings.onboardingCompleted,
+                        onboardingCompleted = resolvedOnboardingDone,
                         unlockNonce = pendingUnlockNonce,
                         onConsumeUnlockNonce = { pendingUnlockNonce = null },
                         onLaunchUnlockedApp = { pkg ->
@@ -161,7 +166,7 @@ private fun ScrollixAppRoot(
     val navController = rememberNavController()
     val unlockViewModel: UnlockViewModel = hiltViewModel()
 
-    val startDest = if (onboardingCompleted) Routes.DASHBOARD else Routes.ONBOARDING
+    val startDest = remember { if (onboardingCompleted) Routes.DASHBOARD else Routes.ONBOARDING }
 
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
     val showBottomBar = currentRoute in setOf(Routes.DASHBOARD, Routes.LIMITS, Routes.REPORT, Routes.SETTINGS)
@@ -218,6 +223,7 @@ private fun ScrollixAppRoot(
                     onFinished = {
                         navController.navigate(Routes.DASHBOARD) {
                             popUpTo(Routes.ONBOARDING) { inclusive = true }
+                            launchSingleTop = true
                         }
                     },
                 )

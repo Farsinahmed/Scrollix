@@ -65,6 +65,8 @@ fun DashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsState()
     var showEnforceDialog by remember { mutableStateOf(false) }
+    var showAccessibilityPrompt by remember { mutableStateOf(false) }
+    var showDeviceLockPrompt by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -74,6 +76,44 @@ fun DashboardScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (showAccessibilityPrompt) {
+        AlertDialog(
+            onDismissRequest = { showAccessibilityPrompt = false },
+            title = { Text("Accessibility Service Required") },
+            text = {
+                Text("Scrollix needs Accessibility permission to detect scrolling and enforce active app limits.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showAccessibilityPrompt = false
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAccessibilityPrompt = false }) { Text("Not now") }
+            },
+        )
+    }
+
+    if (showDeviceLockPrompt) {
+        AlertDialog(
+            onDismissRequest = { showDeviceLockPrompt = false },
+            title = { Text("Screen Lock Required") },
+            text = {
+                Text("Unlocking locked apps uses your phone PIN, pattern, password, or biometric. Set one in Android Security Settings first.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showDeviceLockPrompt = false
+                    context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                }) { Text("Security Settings") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeviceLockPrompt = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showEnforceDialog) {
@@ -90,6 +130,9 @@ fun DashboardScreen(
                     onClick = {
                         showEnforceDialog = false
                         viewModel.startEnforcingNow()
+                        if (state.healthState == TrackingHealthState.SERVICE_DISABLED) {
+                            showAccessibilityPrompt = true
+                        }
                     },
                 ) { Text("Start enforcing") }
             },
@@ -115,33 +158,13 @@ fun DashboardScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            when (state.healthState) {
-                TrackingHealthState.SERVICE_DISABLED -> item {
-                    WarningBanner(
-                        title = "Accessibility service disabled",
-                        body = "Scrollix cannot count scrolls or enforce locks while Accessibility is off.",
-                        actionLabel = "Enable Service",
-                        onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                    )
-                }
-                TrackingHealthState.SERVICE_NOT_RUNNING -> item {
-                    WarningBanner(
-                        title = "Tracking paused by battery manager",
-                        body = "Set battery usage to Unrestricted so Scrollix stays active in the background.",
-                        actionLabel = "Battery Settings",
-                        onAction = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
-                    )
-                }
-                TrackingHealthState.OK -> Unit
-            }
-
-            if (!state.deviceSecure) {
+            state.dualServiceDebugWarning?.let { warningText ->
                 item {
                     WarningBanner(
-                        title = "Device lock screen removed",
-                        body = "Unlocking locked apps requires your phone PIN, pattern, password, or biometric.",
-                        actionLabel = "Security Settings",
-                        onAction = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
+                        title = "Debug Service Conflict",
+                        body = warningText,
+                        actionLabel = "Accessibility Settings",
+                        onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                     )
                 }
             }
@@ -153,23 +176,6 @@ fun DashboardScreen(
                         body = "Date or time changed. Scrollix is using its internal timer.",
                         actionLabel = "Re-sync date tracking",
                         onAction = onOpenSettings,
-                    )
-                }
-            }
-
-            if (!state.notificationsAllowed) {
-                item {
-                    WarningBanner(
-                        title = "Notifications disabled",
-                        body = "Allow notifications for heads-up usage warnings and break reminders.",
-                        actionLabel = "Notification Settings",
-                        onAction = {
-                            context.startActivity(
-                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                },
-                            )
-                        },
                     )
                 }
             }
@@ -308,8 +314,12 @@ fun DashboardScreen(
                 AppCard(
                     card = card,
                     onUnlockClick = {
-                        val nonce = viewModel.createInAppUnlockNonce(card.packageName)
-                        onOpenUnlockWithNonce(nonce)
+                        if (!state.deviceSecure) {
+                            showDeviceLockPrompt = true
+                        } else {
+                            val nonce = viewModel.createInAppUnlockNonce(card.packageName)
+                            onOpenUnlockWithNonce(nonce)
+                        }
                     },
                 )
             }

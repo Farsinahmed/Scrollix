@@ -1,7 +1,10 @@
 package com.scrollix.app.ui.settings
 
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -71,6 +74,10 @@ fun SettingsScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showEnforceConfirm by remember { mutableStateOf(false) }
 
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
     DisposableEffect(Unit) {
         onDispose { viewModel.onLeaveScreen() }
     }
@@ -88,6 +95,31 @@ fun SettingsScreen(
                 onLockedOut = { viewModel.clearAuthRequest() },
             )
         }
+    }
+
+    if (state.promptNotifications) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissNotificationsPrompt() },
+            title = { Text("Notifications Disabled") },
+            text = { Text("Enable notifications so Scrollix can alert you for break reminders and usage warnings.") },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.dismissNotificationsPrompt()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            },
+                        )
+                    }
+                }) { Text("Allow Notifications") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissNotificationsPrompt() }) { Text("Not now") }
+            },
+        )
     }
 
     if (state.blockedNoDeviceLock) {

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.scrollix.app.notification.NotificationHelper
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.ui.auth.DeviceAuthHelper
 import com.scrollix.app.ui.auth.SettingsGateHolder
@@ -37,6 +38,7 @@ data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val statusMessage: String? = null,
     val blockedNoDeviceLock: Boolean = false,
+    val promptNotifications: Boolean = false,
     val pendingAuthCallback: (() -> Unit)? = null,
 )
 
@@ -48,6 +50,7 @@ class SettingsViewModel @Inject constructor(
     private val usageRepository: UsageRepository,
     private val dataExportManager: DataExportManager,
     private val trackingEngine: TrackingEngine,
+    private val notificationHelper: NotificationHelper,
     private val settingsGateHolder: SettingsGateHolder,
     private val wallClock: WallClock,
     private val elapsedClock: ElapsedClock,
@@ -56,6 +59,7 @@ class SettingsViewModel @Inject constructor(
 
     private val messageFlow = MutableStateFlow<String?>(null)
     private val blockedFlow = MutableStateFlow(false)
+    private val promptNotificationsFlow = MutableStateFlow(false)
     private val authTick = MutableStateFlow(0)
     private var pendingAction: ProtectedAction? = null
     private var pendingBlock: (suspend () -> Unit)? = null
@@ -64,8 +68,9 @@ class SettingsViewModel @Inject constructor(
         settingsDataStore.settings,
         messageFlow,
         blockedFlow,
+        promptNotificationsFlow,
         authTick,
-    ) { settings, msg, blocked, _ ->
+    ) { settings, msg, blocked, promptNotifs, _ ->
         val callback: (() -> Unit)? = pendingBlock?.let { block ->
             val act = pendingAction ?: ProtectedAction.CHANGE_UNLOCK_DURATION
             {
@@ -84,7 +89,7 @@ class SettingsViewModel @Inject constructor(
                 }
             }
         }
-        SettingsUiState(settings, msg, blocked, callback)
+        SettingsUiState(settings, msg, blocked, promptNotifs, callback)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), SettingsUiState())
 
     fun setUnlockDuration(minutes: Int) {
@@ -98,6 +103,9 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             settingsDataStore.setBreakReminderMin(minutes)
             messageFlow.value = "Break interval saved"
+            if (!notificationHelper.areNotificationsAllowed()) {
+                promptNotificationsFlow.value = true
+            }
         }
     }
 
@@ -106,6 +114,9 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             settingsDataStore.setWarningThresholds(parsed)
             messageFlow.value = "Warning thresholds saved"
+            if (!notificationHelper.areNotificationsAllowed()) {
+                promptNotificationsFlow.value = true
+            }
         }
     }
 
@@ -206,6 +217,10 @@ class SettingsViewModel @Inject constructor(
 
     fun dismissBlocked() {
         blockedFlow.value = false
+    }
+
+    fun dismissNotificationsPrompt() {
+        promptNotificationsFlow.value = false
     }
 
     fun onLeaveScreen() {

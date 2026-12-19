@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scrollix.app.ScrollixAccessibilityService
@@ -25,7 +26,7 @@ data class OnboardingUiState(
     val stepIndex: Int = 0,
     val disclosureAccepted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
-    val showGreyedOutHelp: Boolean = false,
+    val showRestrictedHelp: Boolean = false,
     val usageAccessGranted: Boolean = false,
     val notificationsGranted: Boolean = false,
     val batteryUnrestricted: Boolean = false,
@@ -35,13 +36,20 @@ data class OnboardingUiState(
 @HiltViewModel
 class OnboardingViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val savedStateHandle: SavedStateHandle,
     private val settingsDataStore: SettingsDataStore,
     private val usageBootstrapHintReader: UsageBootstrapHintReader,
     private val notificationHelper: NotificationHelper,
     private val wallClock: WallClock,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(OnboardingUiState())
+    private val initialStep = (savedStateHandle.get<Int>(KEY_STEP_INDEX) ?: 0).coerceIn(0, TOTAL_STEPS - 1)
+    private val _uiState = MutableStateFlow(
+        OnboardingUiState(
+            stepIndex = initialStep,
+            disclosureAccepted = initialStep > 0,
+        ),
+    )
     val uiState: StateFlow<OnboardingUiState> = _uiState.asStateFlow()
 
     init {
@@ -62,23 +70,25 @@ class OnboardingViewModel @Inject constructor(
     }
 
     fun acceptDisclosure() {
-        _uiState.update { it.copy(disclosureAccepted = true, stepIndex = 1) }
+        setStep(1)
+        _uiState.update { it.copy(disclosureAccepted = true) }
     }
 
     fun setStep(step: Int) {
-        _uiState.update { it.copy(stepIndex = step.coerceIn(0, TOTAL_STEPS - 1)) }
+        val clamped = step.coerceIn(0, TOTAL_STEPS - 1)
+        savedStateHandle[KEY_STEP_INDEX] = clamped
+        _uiState.update { it.copy(stepIndex = clamped) }
     }
 
-    fun markAccessibilityAttempted() {
+    fun markAccessibilityRequested() {
         refreshPermissions()
         if (!isAccessibilityEnabled()) {
-            _uiState.update { it.copy(showGreyedOutHelp = true) }
+            _uiState.update { it.copy(showRestrictedHelp = true) }
         }
     }
 
     fun completeOnboarding(onCompleted: () -> Unit) {
         refreshPermissions()
-        if (!DeviceAuthHelper.isDeviceSecure(context)) return
         viewModelScope.launch {
             settingsDataStore.ensureInstallInitialized(wallClock.nowMs(), wallClock.zone())
             settingsDataStore.setOnboardingCompleted(true)
@@ -97,6 +107,7 @@ class OnboardingViewModel @Inject constructor(
     }
 
     companion object {
-        const val TOTAL_STEPS = 8
+        const val TOTAL_STEPS = 2
+        private const val KEY_STEP_INDEX = "onboarding_step_index"
     }
 }

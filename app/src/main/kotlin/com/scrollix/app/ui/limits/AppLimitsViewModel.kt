@@ -1,8 +1,11 @@
 package com.scrollix.app.ui.limits
 
+import android.content.ComponentName
 import android.content.Context
+import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.scrollix.app.ScrollixAccessibilityService
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingLiveState
 import com.scrollix.app.ui.auth.DeviceAuthHelper
@@ -55,6 +58,7 @@ data class AppLimitsUiState(
     val statusMessage: String? = null,
     val requiresAuthFor: (() -> Unit)? = null,
     val blockedNoDeviceLock: Boolean = false,
+    val promptAccessibilityForApp: String? = null,
 )
 
 @HiltViewModel
@@ -72,6 +76,7 @@ class AppLimitsViewModel @Inject constructor(
 
     private val messageFlow = MutableStateFlow<String?>(null)
     private val blockedFlow = MutableStateFlow(false)
+    private val accessibilityPromptFlow = MutableStateFlow<String?>(null)
     private var pendingAction: ProtectedAction? = null
     private var pendingProtectedBlock: (suspend () -> Unit)? = null
     private val authRequestCounter = MutableStateFlow(0)
@@ -92,6 +97,7 @@ class AppLimitsViewModel @Inject constructor(
         settingsDataStore.settings,
         messageFlow,
         blockedFlow,
+        accessibilityPromptFlow,
         authRequestCounter,
     ) { values ->
         val live = values[0] as TrackingLiveState
@@ -104,6 +110,7 @@ class AppLimitsViewModel @Inject constructor(
         val settings = values[4] as AppSettings
         val msg = values[5] as String?
         val blocked = values[6] as Boolean
+        val promptApp = values[7] as String?
 
         val nowElapsed = elapsedClock.nowMs()
         val nowWall = wallClock.nowMs()
@@ -178,7 +185,7 @@ class AppLimitsViewModel @Inject constructor(
                 }
             }
         }
-        AppLimitsUiState(rows, observeOnly, msg, pendingAuthCallback, blocked)
+        AppLimitsUiState(rows, observeOnly, msg, pendingAuthCallback, blocked, promptApp)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), AppLimitsUiState())
 
     fun saveLimits(app: TrackedApp, newTimeMin: Int, newScrollLimit: Int) {
@@ -197,11 +204,19 @@ class AppLimitsViewModel @Inject constructor(
                     writeAction()
                 }
                 messageFlow.value = "${app.label} limit updated"
+                if (app.enabled && !isAccessibilityEnabled()) {
+                    accessibilityPromptFlow.value = app.label
+                }
             }
             return
         }
 
-        executeGated(ProtectedAction.RAISE_LIMIT, writeAction)
+        executeGated(ProtectedAction.RAISE_LIMIT) {
+            writeAction()
+            if (app.enabled && !isAccessibilityEnabled()) {
+                accessibilityPromptFlow.value = app.label
+            }
+        }
     }
 
     fun setAppEnabled(app: TrackedApp, enabled: Boolean) {
@@ -213,6 +228,9 @@ class AppLimitsViewModel @Inject constructor(
             viewModelScope.launch {
                 writeAction()
                 messageFlow.value = "${app.label} limit enabled"
+                if (!isAccessibilityEnabled()) {
+                    accessibilityPromptFlow.value = app.label
+                }
             }
         } else {
             executeGated(ProtectedAction.DISABLE_APP, writeAction)
@@ -245,6 +263,20 @@ class AppLimitsViewModel @Inject constructor(
 
     fun dismissBlocked() {
         blockedFlow.value = false
+    }
+
+    fun dismissAccessibilityPrompt() {
+        accessibilityPromptFlow.value = null
+    }
+
+    private fun isAccessibilityEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ) ?: return false
+        val expectedShort = ComponentName(context.packageName, ScrollixAccessibilityService::class.java.name).flattenToShortString()
+        val expectedFull = ComponentName(context.packageName, ScrollixAccessibilityService::class.java.name).flattenToString()
+        return enabled.split(':').any { it.trim() == expectedShort || it.trim() == expectedFull }
     }
 
     fun onLeaveScreen() {

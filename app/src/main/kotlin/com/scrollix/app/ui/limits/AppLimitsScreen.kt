@@ -94,6 +94,25 @@ fun AppLimitsScreen(
         }
     }
 
+    state.promptAccessibilityForApp?.let { appLabel ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAccessibilityPrompt() },
+            title = { Text("Accessibility Service Required") },
+            text = {
+                Text("Enable Scrollix in Accessibility Settings so limits and scroll tracking for $appLabel stay active.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.dismissAccessibilityPrompt()
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissAccessibilityPrompt() }) { Text("Later") }
+            },
+        )
+    }
+
     if (state.blockedNoDeviceLock) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissBlocked() },
