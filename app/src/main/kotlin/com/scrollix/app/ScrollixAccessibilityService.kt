@@ -3,11 +3,14 @@ package com.scrollix.app
 import android.accessibilityservice.AccessibilityService
 import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import com.scrollix.app.notification.NotificationHelper
+import com.scrollix.app.overlay.FocusOverlayController
 import com.scrollix.app.service.TrackingForegroundService
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingHost
@@ -21,8 +24,19 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     @Inject
     lateinit var trackingEngine: TrackingEngine
 
+    @Inject
+    lateinit var notificationHelper: NotificationHelper
+
+    private var overlayController: FocusOverlayController? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        overlayController = FocusOverlayController(
+            service = this,
+            trackingEngine = trackingEngine,
+            notificationHelper = notificationHelper,
+            spikeOverlayLaunchSupported = null,
+        )
         setScrollEvents(true)
         trackingEngine.onHostConnected(this)
         startOptionalKeepAliveService()
@@ -44,17 +58,26 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlayController?.onConfigurationChanged()
+    }
+
     override fun onInterrupt() {
         trackingEngine.onHostInterruptOrDestroy()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         trackingEngine.onHostDisconnected()
+        overlayController?.hide()
+        overlayController = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         trackingEngine.onHostInterruptOrDestroy()
+        overlayController?.hide()
+        overlayController = null
         super.onDestroy()
     }
 
@@ -69,23 +92,31 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     }
 
     override fun showFocusOverlay(packageName: String) {
-        // Implemented in Milestone 5c via FocusOverlayController
+        runOnMain { overlayController?.show(packageName) }
     }
 
     override fun hideFocusOverlay() {
-        // Implemented in Milestone 5c via FocusOverlayController
+        runOnMain { overlayController?.hide() }
     }
 
     override fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean) {
-        // Implemented in Milestone 5c via FocusOverlayController
+        runOnMain { overlayController?.onForegroundPackageChanged(packageName, isNeutral) }
     }
 
     override fun postUsageWarningNotification(packageName: String, label: String, thresholdPct: Int) {
-        // Implemented in Milestone 5c via NotificationHelper
+        notificationHelper.postUsageWarning(packageName, label, thresholdPct)
     }
 
     override fun postBreakReminderNotification(packageName: String, label: String) {
-        // Implemented in Milestone 5c via NotificationHelper
+        notificationHelper.postBreakReminder(packageName, label)
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (mainLooper.isCurrentThread) {
+            block()
+        } else {
+            mainExecutor.execute(block)
+        }
     }
 
     private fun startOptionalKeepAliveService() {

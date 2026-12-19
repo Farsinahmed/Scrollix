@@ -50,5 +50,12 @@ This file tracks milestone execution so work can resume cleanly across sessions 
 - **Next step**: Implement Milestone 5b (`TrackingEngine`, `ScrollixAccessibilityService`, `UsageBootstrapHintReader`, timers, receivers, reconciliation).
 
 ## Milestone 5b — TrackingEngine, Accessibility Service, Timers & Reconciliation
+- **Status**: done
+- **Commit**: `b002d17`
+- **Tests run & result**: `./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest :app:verifyReleaseNoSpike assembleDebug assembleRelease` — PASSED (8 debug unit tests including `TrackingEngineTest`, release unit test, `verifyReleaseNoSpike`).
+- **Decisions**: `TrackingEngine` uses `Mutex` + `suspend` internal test entrypoints for deterministic Robolectric testing without background-thread leaks.
+- **Next step**: Implement Milestone 5c (`FocusOverlayController`, 3 unlock strategies, `PendingIntent` hygiene, `NotificationHelper`, `TrackingForegroundService`, `BootReceiver`, `PackageChangeReceiver`, Workers).
+
+## Milestone 5c — Overlay, Unlock Strategies, Notifications, Keep-Alive & Workers
 - **Status**: in_progress
-- **Next step**: Build `AndroidClockModule`, `UsageBootstrapHintReader`, `TrackingEngine`, `ScrollixAccessibilityService`, and unit/Robolectric tests.
+- **Next step**: Implement `NotificationHelper`, `FocusOverlayController`, `TrackingForegroundService`, receivers, WorkManager jobs, and overlay/PendingIntent Robolectric tests.
