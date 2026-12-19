@@ -3,7 +3,9 @@ package com.scrollix.app.spike
 import android.os.SystemClock
 import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.ScrollDirection
+import com.scrollix.core.model.ScrollDirectionClassifier
 import com.scrollix.core.model.ScrollSample
+import com.scrollix.core.model.ScrollThresholdConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,7 +73,11 @@ object SpikeDiagnosticsStore {
     fun recordScrollSample(sample: ScrollSample) {
         if (!AppCatalog.isSupported(sample.packageName)) return
         val now = SystemClock.elapsedRealtime()
-        val direction = classify(sample.dx, sample.dy)
+        val minDy = AppCatalog.findByPackage(sample.packageName)
+            ?.defaultThresholdConfig
+            ?.minVerticalDeltaPx
+            ?: ScrollThresholdConfig.DEFAULT_MIN_VERTICAL_DELTA_PX
+        val direction = ScrollDirectionClassifier.classify(sample.dx, sample.dy, minDy)
         val absDy = abs(sample.dy)
 
         val queue = recentScrollTimestampsByPkg.getOrPut(sample.packageName) { ArrayDeque() }
@@ -138,16 +144,5 @@ object SpikeDiagnosticsStore {
             )
         }
         return sb.toString().trim()
-    }
-
-    private fun classify(dx: Int, dy: Int): ScrollDirection {
-        val ax = abs(dx)
-        val ay = abs(dy)
-        return when {
-            ax == 0 && ay == 0 -> ScrollDirection.UNKNOWN
-            ay > 0 && ay >= 2 * ax -> ScrollDirection.VERTICAL
-            ax > 0 && ax > 2 * ay -> ScrollDirection.HORIZONTAL
-            else -> ScrollDirection.DIAGONAL
-        }
     }
 }
