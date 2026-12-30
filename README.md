@@ -35,7 +35,7 @@ All tracking data stays strictly on your device—Scrollix requests **no `INTERN
 
 Install **Scrollix** directly on any Android 11+ (API 30–34) phone without a PC:
 
-1. **Download the APK:** Open [GitHub Releases](https://github.com/Farsinahmed/Scrollix/releases) on your phone and download the latest `app-release.apk`.
+1. **Download the APK:** Open [GitHub Releases](https://github.com/Farsinahmed/Scrollix/releases) on your phone and download the latest `Scrollix-v1.0.0.apk`.
 2. **Install the APK:** Tap the downloaded file in your **Downloads** folder (if prompted, tap **Settings → Allow from this source**, then **Install**).
 3. **Unlock Restricted Settings (Android 13 / 14+):** Before enabling Accessibility, open **Phone Settings → Apps → Scrollix → `⋮` (top-right menu) → Allow restricted settings** and confirm with your device PIN or biometric.
 4. **Finish 2-Step Setup:** Open **Scrollix**, tap **Continue** on the Privacy screen, allow **Accessibility Service** (and optionally Notifications / Battery Unrestricted), and tap **Finish Setup**.
