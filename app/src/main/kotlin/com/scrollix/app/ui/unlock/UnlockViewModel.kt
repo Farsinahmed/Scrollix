@@ -10,11 +10,11 @@ import com.scrollix.core.data.datastore.SettingsDataStore
 import com.scrollix.core.data.repository.LockRepository
 import com.scrollix.core.data.repository.UsageRepository
 import com.scrollix.core.domain.BootInfo
-import com.scrollix.core.domain.EffectiveUsageCalculator
 import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.WallClock
-import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.DateKeyUtils
+import com.scrollix.core.model.LimitTriggerReason
+import com.scrollix.core.model.LockExtensionGrant
 import com.scrollix.core.model.UnlockFlowState
 import com.scrollix.core.model.UnlockReasonType
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -27,10 +27,13 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class UnlockUiState(
+    val sessionNonce: String = "",
     val packageName: String = "",
     val appLabel: String = "",
     val usedMinutesToday: Long = 0L,
+    val usedSecondsRemainder: Long = 0L,
     val scrollsToday: Int = 0,
+    val triggerReason: LimitTriggerReason = LimitTriggerReason.TIME,
     val requestedExtensionMin: Int? = null,
     val flowState: UnlockFlowState? = null,
     val deviceSecure: Boolean = true,
@@ -65,25 +68,21 @@ class UnlockViewModel @Inject constructor(
 
         val label = trackingEngine.resolveAppLabel(pkg)
         val secure = DeviceAuthHelper.isDeviceSecure(context)
+        val snapItem = trackingEngine.usageSnapshot.value.apps.firstOrNull { it.packageName == pkg }
+        val triggerReason = snapItem?.lockReason ?: tokenMgr.activeTriggerReason()
+        val totalSec = (snapItem?.usedMs ?: 0L) / 1000L
         _uiState.value = UnlockUiState(
+            sessionNonce = nonce.orEmpty(),
             packageName = pkg,
             appLabel = label,
+            usedMinutesToday = totalSec / 60L,
+            usedSecondsRemainder = totalSec % 60L,
+            scrollsToday = snapItem?.scrollCount ?: 0,
+            triggerReason = triggerReason,
             requestedExtensionMin = tokenMgr.activeExtensionMin(),
             flowState = tokenMgr.flowState(),
             deviceSecure = secure,
         )
-
-        viewModelScope.launch {
-            val effDate = trackingEngine.liveState.value.effectiveDate.ifBlank {
-                DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
-            }
-            val row = usageRepository.getUsageForDate(effDate).firstOrNull { it.packageName == pkg }
-            val ms = EffectiveUsageCalculator.effectiveForegroundMs(row)
-            val scrolls = (row?.scrollCount ?: 0) + (trackingEngine.liveState.value.liveScrollCounts[pkg] ?: 0)
-            _uiState.update {
-                it.copy(usedMinutesToday = ms / 60_000L, scrollsToday = scrolls)
-            }
-        }
         return true
     }
 
@@ -132,7 +131,7 @@ class UnlockViewModel @Inject constructor(
     }
 
     fun onExtensionAuthSucceeded(
-        minutes: Int,
+        amount: Int,
         onUnlocked: (packageName: String) -> Unit,
     ) {
         val pkg = _uiState.value.packageName
@@ -141,7 +140,8 @@ class UnlockViewModel @Inject constructor(
         tokenMgr.onAuthSucceeded()
         if (!tokenMgr.submitReason(UnlockReasonType.OTHER)) return
 
-        val safeMin = minutes.coerceIn(1, 60)
+        val safeAmount = amount.coerceIn(1, 60)
+        val reason = _uiState.value.triggerReason
         viewModelScope.launch {
             val nowElapsed = elapsedClock.nowMs()
             val nowWall = wallClock.nowMs()
@@ -149,23 +149,52 @@ class UnlockViewModel @Inject constructor(
             val effDate = trackingEngine.liveState.value.effectiveDate.ifBlank {
                 DateKeyUtils.dateKeyFromEpochMillis(nowWall, zone)
             }
-            val unlockedUntilElapsed = nowElapsed + safeMin * 60_000L
+            val boot = bootInfo.bootCount()
+            val currentScrolls = trackingEngine.usageSnapshot.value.apps
+                .firstOrNull { it.packageName == pkg }
+                ?.scrollCount
+                ?: _uiState.value.scrollsToday
 
+            val unlockedUntilElapsed = if (reason == LimitTriggerReason.TIME) {
+                nowElapsed + safeAmount * 60_000L
+            } else {
+                0L
+            }
+            val extensionGrant = if (reason == LimitTriggerReason.REELS) {
+                LockExtensionGrant(
+                    dateKey = effDate,
+                    bootCount = boot,
+                    unlockedUntilScrolls = currentScrolls + safeAmount,
+                )
+            } else {
+                LockExtensionGrant(
+                    dateKey = effDate,
+                    bootCount = boot,
+                    unlockedUntilScrolls = null,
+                )
+            }
+            val noteText = if (reason == LimitTriggerReason.REELS) {
+                "Extended +$safeAmount reels"
+            } else {
+                "Extended ${safeAmount}m"
+            }
+
+            settingsDataStore.setLockExtensionGrant(pkg, extensionGrant)
             lockRepository.recordUnlockAndReason(
                 packageName = pkg,
                 unlockedUntilElapsed = unlockedUntilElapsed,
-                bootCount = bootInfo.bootCount(),
+                bootCount = boot,
                 reason = UnlockReasonType.OTHER,
-                note = "Extended ${safeMin}m",
+                note = noteText,
                 dateKey = effDate,
                 wallTs = nowWall,
                 zoneId = zone,
             )
             notificationHelper.cancelUnlockNotification()
-            trackingEngine.onLimitsOrSettingsChanged()
+            trackingEngine.refreshSnapshotNow()
             trackingEngine.unlockTokenManager.discard()
             _uiState.update { it.copy(flowState = UnlockFlowState.UNLOCKED) }
-            onUnlocked(pkg)
+            onUnlocked(trackingEngine.resolveReturnLaunchPackage(pkg))
         }
     }
 
@@ -187,10 +216,15 @@ class UnlockViewModel @Inject constructor(
             }
             val unlockedUntilElapsed = nowElapsed + settings.unlockDurationMin * 60_000L
 
+            val boot = bootInfo.bootCount()
+            settingsDataStore.setLockExtensionGrant(
+                pkg,
+                LockExtensionGrant(dateKey = effDate, bootCount = boot, unlockedUntilScrolls = null),
+            )
             lockRepository.recordUnlockAndReason(
                 packageName = pkg,
                 unlockedUntilElapsed = unlockedUntilElapsed,
-                bootCount = bootInfo.bootCount(),
+                bootCount = boot,
                 reason = reason,
                 note = if (reason == UnlockReasonType.OTHER) note else null,
                 dateKey = effDate,
@@ -198,10 +232,10 @@ class UnlockViewModel @Inject constructor(
                 zoneId = zone,
             )
             notificationHelper.cancelUnlockNotification()
-            trackingEngine.onLimitsOrSettingsChanged()
+            trackingEngine.refreshSnapshotNow()
             trackingEngine.unlockTokenManager.discard()
             _uiState.update { it.copy(flowState = UnlockFlowState.UNLOCKED) }
-            onUnlocked(pkg)
+            onUnlocked(trackingEngine.resolveReturnLaunchPackage(pkg))
         }
     }
 

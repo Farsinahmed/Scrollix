@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.scrollix.app.ui.auth.DeviceAuthHelper
 import com.scrollix.app.ui.components.AppBrandIcon
 import com.scrollix.app.ui.theme.ScrollixColors
+import com.scrollix.core.model.LimitTriggerReason
 import com.scrollix.core.model.UnlockFlowState
 
 private val LockScreenGrey = Color(0xFF2A2E35)
@@ -62,20 +63,22 @@ fun UnlockScreen(
     val state by viewModel.uiState.collectAsState()
 
     var authPromptActive by remember { mutableStateOf(false) }
-    var autoTriggeredExt by remember(state.packageName) { mutableStateOf(false) }
+    var autoTriggeredExt by remember(state.sessionNonce) { mutableStateOf(false) }
     val latestFlowState by rememberUpdatedState(state.flowState)
 
-    val launchExtensionAuth: (Int) -> Unit = { minutes ->
+    val unitLabel = if (state.triggerReason == LimitTriggerReason.REELS) "reels" else "minutes"
+
+    val launchExtensionAuth: (Int) -> Unit = { amount ->
         if (activity != null && !authPromptActive) {
-            viewModel.selectExtensionMinutes(minutes)
+            viewModel.selectExtensionMinutes(amount)
             authPromptActive = true
             DeviceAuthHelper.authenticate(
                 activity = activity,
-                title = "Extend ${state.appLabel} by $minutes min",
+                title = "Extend ${state.appLabel} by +$amount $unitLabel",
                 subtitle = "Confirm your phone PIN, pattern, or password to unlock",
                 onSuccess = {
                     authPromptActive = false
-                    viewModel.onExtensionAuthSucceeded(minutes, onUnlockedLaunchApp)
+                    viewModel.onExtensionAuthSucceeded(amount, onUnlockedLaunchApp)
                 },
                 onFailed = {
                     viewModel.onAuthFailed()
@@ -115,6 +118,7 @@ fun UnlockScreen(
                 viewModel.discardOnLeave()
                 onCancelToHome()
             } else if (event == Lifecycle.Event.ON_RESUME) {
+                authPromptActive = false
                 viewModel.recheckSecurity()
             }
         }
@@ -154,7 +158,7 @@ fun UnlockScreen(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Daily limit reached · Today: ${state.usedMinutesToday} min, ${state.scrollsToday} scrolls",
+                text = "Today: ${state.usedMinutesToday}m ${state.usedSecondsRemainder}s · ${state.scrollsToday} reels",
                 style = MaterialTheme.typography.bodyMedium,
                 color = LockTextMuted,
                 textAlign = TextAlign.Center,
@@ -228,7 +232,7 @@ fun UnlockScreen(
                     .fillMaxWidth()
                     .height(50.dp),
             ) {
-                Text("Extend 5 minutes", fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text("Stay (+5 $unitLabel)", fontWeight = FontWeight.SemiBold, color = Color.White)
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -241,7 +245,7 @@ fun UnlockScreen(
                     .fillMaxWidth()
                     .height(50.dp),
             ) {
-                Text("Extend 10 minutes", fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text("Stay (+10 $unitLabel)", fontWeight = FontWeight.SemiBold, color = Color.White)
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -252,7 +256,7 @@ fun UnlockScreen(
                     onCancelToHome()
                 },
             ) {
-                Text("Close to Home", color = LockTextMuted)
+                Text("Back", color = LockTextMuted)
             }
         }
     }

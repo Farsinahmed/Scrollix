@@ -36,6 +36,7 @@ import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.WallClock
 import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.CountingMode
+import com.scrollix.core.model.LimitTriggerReason
 import com.scrollix.core.model.ScrollSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -268,7 +269,7 @@ class FloatingShortcutTest {
 
         val host = object : TrackingHost {
             override fun setScrollEvents(enabled: Boolean) = Unit
-            override fun showFocusOverlay(packageName: String) = Unit
+            override fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason) = Unit
             override fun hideFocusOverlay() = Unit
             override fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean) = Unit
             override fun postUsageWarningNotification(packageName: String, label: String, thresholdPct: Int) = Unit

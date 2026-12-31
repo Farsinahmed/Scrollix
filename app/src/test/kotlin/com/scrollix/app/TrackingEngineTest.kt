@@ -22,6 +22,8 @@ import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.WallClock
 import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.FlushCheckpoint
+import com.scrollix.core.model.LimitTriggerReason
+import com.scrollix.core.model.LockExtensionGrant
 import com.scrollix.core.model.ScrollSample
 import com.scrollix.core.model.TrackedApp
 import kotlinx.coroutines.test.runTest
@@ -59,14 +61,16 @@ class TrackingEngineTest {
     private class FakeHost : TrackingHost {
         var scrollEnabledHistory = mutableListOf<Boolean>()
         var shownOverlays = mutableListOf<String>()
+        var shownOverlayReasons = mutableListOf<Pair<String, LimitTriggerReason>>()
         var hideCount = 0
 
         override fun setScrollEvents(enabled: Boolean) {
             scrollEnabledHistory.add(enabled)
         }
 
-        override fun showFocusOverlay(packageName: String) {
+        override fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason) {
             shownOverlays.add(packageName)
+            shownOverlayReasons.add(packageName to triggerReason)
         }
 
         override fun hideFocusOverlay() {
@@ -279,17 +283,12 @@ class TrackingEngineTest {
             heartbeatElapsedMs = elapsed.ms,
         )
         usageRepo.flushAtomic(
-            listOf(PendingFlushUsage("2026-12-10", AppCatalog.YOUTUBE_PACKAGE, 0L, 0)),
+            listOf(PendingFlushUsage("2026-12-10", AppCatalog.YOUTUBE_PACKAGE, 2_640_000L, 0)),
             emptyList(),
             cp,
         )
-        usageRepo.applySystemReconciliation(
-            "2026-12-10",
-            mapOf(AppCatalog.YOUTUBE_PACKAGE to 7_200_000L),
-            reconciledAtElapsed = elapsed.ms,
-        )
         assertEquals(
-            7_200_000L,
+            2_640_000L,
             EffectiveUsageCalculator.effectiveForegroundMs(
                 usageRepo.getUsageForDate("2026-12-10").first { it.packageName == AppCatalog.YOUTUBE_PACKAGE },
             ),
@@ -440,5 +439,153 @@ class TrackingEngineTest {
         engine.flushNow()
         assertTrue(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
         assertTrue(AppCatalog.INSTAGRAM_PACKAGE in host.shownOverlays)
+    }
+
+    @Test
+    fun `fourMinuteTimeLimitAndFiveReelLimitEnforceExactlyWithoutSixToFortyFourMinuteInflation`() = runTest {
+        val host = FakeHost()
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.YOUTUBE_PACKAGE, timeLimitMin = 4, scrollLimit = 50)
+        usageRepo.updateLimits(AppCatalog.INSTAGRAM_PACKAGE, timeLimitMin = 30, scrollLimit = 5)
+
+        engine.onHostConnectedSuspend(host, startLoop = false)
+
+        // 1) Simulate 6 minutes of foreground YouTube against 4-minute limit (fresh install defaults: active enforcement ON!)
+        engine.onWindowStateChangedSuspend(AppCatalog.YOUTUBE_PACKAGE, null, elapsed.ms)
+        for (sec in 1..240) {
+            elapsed.ms += 1_000L
+            wall.instant = wall.instant.plusSeconds(1)
+            engine.flushNow()
+        }
+        assertTrue(AppCatalog.YOUTUBE_PACKAGE in engine.liveState.value.lockedPackages)
+        assertTrue((AppCatalog.YOUTUBE_PACKAGE to LimitTriggerReason.TIME) in host.shownOverlayReasons)
+
+        // While locked behind the popup for 2 extra minutes, usage must NOT inflate!
+        elapsed.ms += 120_000L
+        wall.instant = wall.instant.plusSeconds(120)
+        engine.flushNow()
+        val ytSnap = engine.usageSnapshot.value.apps.first { it.packageName == AppCatalog.YOUTUBE_PACKAGE }
+        assertEquals(240_000L, ytSnap.usedMs)
+        assertTrue(ytSnap.isLocked)
+
+        // 2) Simulate 5 Instagram Reels against 5-reel limit + Stay (+5 reels) -> locks again on 10th reel!
+        host.shownOverlayReasons.clear()
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+        for (reel in 1..5) {
+            elapsed.ms += 600L
+            wall.instant = wall.instant.plusMillis(600)
+            engine.onScrollSampleSuspend(
+                ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, dx = 0, dy = 140),
+                isShortFormSurface = true,
+            )
+        }
+        val igSnap5 = engine.usageSnapshot.value.apps.first { it.packageName == AppCatalog.INSTAGRAM_PACKAGE }
+        assertEquals(5, igSnap5.scrollCount)
+        assertTrue(igSnap5.isLocked)
+        assertTrue((AppCatalog.INSTAGRAM_PACKAGE to LimitTriggerReason.REELS) in host.shownOverlayReasons)
+
+        // User grants +5 reels extension (unlockedUntilScrolls = 10)
+        settings.setLockExtensionGrant(
+            AppCatalog.INSTAGRAM_PACKAGE,
+            LockExtensionGrant(dateKey = "2026-12-10", bootCount = boot.count, unlockedUntilScrolls = 10),
+        )
+        engine.onLimitsOrSettingsChanged()
+        engine.flushNow()
+        assertFalse(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+
+        // Reels 6..9 keep Instagram unlocked
+        host.shownOverlayReasons.clear()
+        for (reel in 6..9) {
+            elapsed.ms += 600L
+            wall.instant = wall.instant.plusMillis(600)
+            engine.onScrollSampleSuspend(
+                ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, dx = 0, dy = 140),
+                isShortFormSurface = true,
+            )
+        }
+        assertFalse(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+        assertEquals(9, engine.usageSnapshot.value.apps.first { it.packageName == AppCatalog.INSTAGRAM_PACKAGE }.scrollCount)
+
+        // 10th reel exhausts +5 reels -> REELS lock popup fires immediately again!
+        elapsed.ms += 600L
+        wall.instant = wall.instant.plusMillis(600)
+        engine.onScrollSampleSuspend(
+            ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, dx = 0, dy = 140),
+            isShortFormSurface = true,
+        )
+        val igSnap10 = engine.usageSnapshot.value.apps.first { it.packageName == AppCatalog.INSTAGRAM_PACKAGE }
+        assertEquals(10, igSnap10.scrollCount)
+        assertTrue(igSnap10.isLocked)
+        assertTrue((AppCatalog.INSTAGRAM_PACKAGE to LimitTriggerReason.REELS) in host.shownOverlayReasons)
+
+        // Reopening after Back keeps it locked; crossing local midnight resets everything
+        engine.onLockPopupDismissedToHomeSuspend()
+        elapsed.ms += 2_000L
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+
+        // Advance to local midnight next day -> locks reset
+        elapsed.ms += 15 * 60 * 60_000L
+        wall.instant = java.time.Instant.parse("2026-12-11T01:05:00Z")
+        engine.flushNow()
+        val igNextDay = engine.usageSnapshot.value.apps.first { it.packageName == AppCatalog.INSTAGRAM_PACKAGE }
+        assertEquals(0, igNextDay.scrollCount)
+        assertEquals(0L, igNextDay.usedMs)
+        assertFalse(igNextDay.isLocked)
+    }
+
+    @Test
+    fun `trackingRecoversAfterScreenOffWhenDeviceIsInteractiveWithoutUserPresentBroadcast`() = runTest {
+        val host = FakeHost()
+        usageRepo.seedTrackedAppsIfNeeded()
+        engine.onHostConnectedSuspend(host, startLoop = false)
+
+        // Start in Instagram, then screen turns off (isScreenInteractive = false)
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+        elapsed.ms += 5_000L
+        engine.handleScreenOff()
+        assertFalse(engine.isScreenCurrentlyInteractive())
+
+        // Even if ACTION_USER_PRESENT broadcast was dropped by SystemUI, next window event when unlocked recovers
+        elapsed.ms += 2_000L
+        engine.onWindowStateChangedSuspend(AppCatalog.YOUTUBE_PACKAGE, null, elapsed.ms)
+        assertTrue(engine.isScreenCurrentlyInteractive())
+        assertEquals(AppCatalog.YOUTUBE_PACKAGE, engine.liveState.value.activeSupportedPackage)
+    }
+
+    @Test
+    fun `overlayDoesNotReappearOverBiometricPromptWhileMainActivityInForeground`() = runTest {
+        val host = FakeHost()
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.INSTAGRAM_PACKAGE, timeLimitMin = 30, scrollLimit = 2)
+        engine.onHostConnectedSuspend(host, startLoop = false)
+
+        // Trigger reel limit lock -> overlay is shown
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+        for (i in 1..2) {
+            elapsed.ms += 600L
+            engine.onScrollSampleSuspend(
+                ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, dx = 0, dy = 140),
+                isShortFormSurface = true,
+            )
+        }
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in host.shownOverlays)
+
+        // User taps Stay (+5 reels) -> MainActivity enters foreground and BiometricPrompt (com.android.systemui) appears
+        com.scrollix.app.overlay.MainActivityForegroundTracker.setForeground(true)
+        try {
+            host.shownOverlays.clear()
+            engine.onMainActivityForegroundSuspend()
+            elapsed.ms += 100L
+            engine.onWindowStateChangedSuspend("com.android.systemui", null, elapsed.ms)
+            elapsed.ms += 1_000L
+            engine.flushNow()
+            assertTrue(
+                "Lock overlay must stay hidden while MainActivity / BiometricPrompt is open",
+                host.shownOverlays.isEmpty(),
+            )
+        } finally {
+            com.scrollix.app.overlay.MainActivityForegroundTracker.setForeground(false)
+        }
     }
 }

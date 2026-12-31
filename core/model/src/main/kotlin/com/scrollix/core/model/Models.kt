@@ -69,6 +69,19 @@ data class ScrollSession(
     val scrollCount: Int,
 )
 
+@Serializable
+enum class LimitTriggerReason {
+    TIME,
+    REELS,
+}
+
+@Serializable
+data class LockExtensionGrant(
+    val dateKey: String,
+    val bootCount: Int,
+    val unlockedUntilScrolls: Int? = null,
+)
+
 /**
  * Stores only unlock window state; actual lock status is derived from usage vs limit and elapsed unlock window.
  */
@@ -161,7 +174,8 @@ data class AppSettings(
     val perAppAllowUnknownDirection: Map<String, Boolean> = emptyMap(),
     val perAppCountingMode: Map<String, CountingMode> = emptyMap(),
     val perAppReliability: Map<String, ScrollReliability> = emptyMap(),
-    val skipObserveBaseline: Boolean = false,
+    val perAppLockExtensions: Map<String, LockExtensionGrant> = emptyMap(),
+    val skipObserveBaseline: Boolean = true,
     val installTimestampMs: Long = 0L,
     val installDateKey: String = "",
     val onboardingCompleted: Boolean = false,

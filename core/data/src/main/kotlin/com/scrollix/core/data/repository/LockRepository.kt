@@ -34,6 +34,14 @@ class LockRepository @Inject constructor(
     suspend fun getLockState(packageName: String): LockState? =
         lockStateDao.getByPackage(packageName)?.toModel()
 
+    suspend fun clearAllLockStates() {
+        lockStateDao.deleteAll()
+    }
+
+    suspend fun clearLockState(packageName: String) {
+        lockStateDao.deleteByPackage(packageName)
+    }
+
     suspend fun recordUnlockAndReason(
         packageName: String,
         unlockedUntilElapsed: Long,

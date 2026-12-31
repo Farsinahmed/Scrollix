@@ -98,6 +98,9 @@ class OverlayAndUnlockFlowTest {
 
     @After
     fun tearDown() {
+        kotlinx.coroutines.runBlocking {
+            trackingEngine.onHostDisconnectedSuspend()
+        }
         db.close()
     }
 
@@ -116,48 +119,78 @@ class OverlayAndUnlockFlowTest {
     }
 
     @Test
-    fun `showNavigatesHomeKeepsOverlayAcrossLauncherAndBackReturnsHomeWithoutUnlocking`() {
+    fun `showPopupAppearsOverAppBlocksSystemBackAndBackButtonGoesHomeWithoutUnlocking`() {
         val controller = FocusOverlayController(mockService, trackingEngine, notificationHelper, uiContext = context)
-        controller.show(AppCatalog.INSTAGRAM_PACKAGE)
+        controller.show(AppCatalog.INSTAGRAM_PACKAGE, com.scrollix.core.model.LimitTriggerReason.REELS)
         assertTrue(controller.isOverlayVisible())
         assertTrue(controller.isAudioFocusHeld())
-        Mockito.verify(mockService, Mockito.times(1)).performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        assertEquals(com.scrollix.core.model.LimitTriggerReason.REELS, controller.currentTriggerReason())
+        // Does NOT immediately navigate away on show() — stays right over the locked app.
+        Mockito.verify(mockService, Mockito.never()).performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
 
         // Neutral window keeps overlay visible
         controller.onForegroundPackageChanged("com.android.systemui", isNeutral = true)
         assertTrue(controller.isOverlayVisible())
 
-        // Launcher foreground after GLOBAL_ACTION_HOME keeps full-screen lock screen visible until user acts
-        controller.onForegroundPackageChanged("com.google.android.apps.nexuslauncher", isNeutral = false)
-        assertTrue(controller.isOverlayVisible())
-
-        // Rotation re-attaches without losing package
-        controller.onConfigurationChanged()
-        assertTrue(controller.isOverlayVisible())
-        assertEquals(AppCatalog.INSTAGRAM_PACKAGE, controller.currentPackage())
-
-        // Back key on overlay goes Home and removes overlay without unlocking
+        // System Back key must NEVER unlock or dismiss the overlay
         val attachedView = Mockito.mockingDetails(mockWindowManager).invocations
             .last { it.method.name == "addView" }
             .getArgument<android.view.View>(0)
         attachedView.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK))
+        assertTrue(controller.isOverlayVisible())
+        Mockito.verify(mockService, Mockito.never()).performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+
+        // Rotation re-attaches without losing package or trigger reason
+        controller.onConfigurationChanged()
+        assertTrue(controller.isOverlayVisible())
+        assertEquals(AppCatalog.INSTAGRAM_PACKAGE, controller.currentPackage())
+        assertEquals(com.scrollix.core.model.LimitTriggerReason.REELS, controller.currentTriggerReason())
+
+        // Tapping the explicit "Back" button goes Home and hides overlay while app stays locked
+        val backBtn = findButtonWithText(attachedView, "Back")
+        val latestAttached = Mockito.mockingDetails(mockWindowManager).invocations
+            .last { it.method.name == "addView" }
+            .getArgument<android.view.View>(0)
+        findButtonWithText(latestAttached, "Back")!!.performClick()
         assertFalse(controller.isOverlayVisible())
         assertFalse(controller.isAudioFocusHeld())
-        Mockito.verify(mockService, Mockito.times(2)).performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        Mockito.verify(mockService, Mockito.times(1)).performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         Mockito.verify(mockAudioManager).abandonAudioFocusRequest(Mockito.any())
+    }
+
+    private fun findButtonWithText(root: android.view.View, label: String): android.widget.Button? {
+        if (root is android.widget.Button && root.text?.toString() == label && root.visibility == android.view.View.VISIBLE) {
+            return root
+        }
+        if (root is android.view.ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findButtonWithText(root.getChildAt(i), label)
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     @Test
     fun `consecutiveExtendClicksProduceUniqueNoncesAndExtensionDurations`() {
         val controller = FocusOverlayController(mockService, trackingEngine, notificationHelper, uiContext = context)
-        controller.show(AppCatalog.YOUTUBE_PACKAGE)
+        controller.show(AppCatalog.YOUTUBE_PACKAGE, com.scrollix.core.model.LimitTriggerReason.REELS)
 
         val sentIntents = mutableListOf<PendingIntent>()
-        controller.onUnlockButtonClicked(requestedExtensionMin = 5, isAppResumedProvider = { true }) { sentIntents.add(it) }
+        controller.onUnlockButtonClicked(
+            requestedExtensionMin = 5,
+            triggerReason = com.scrollix.core.model.LimitTriggerReason.REELS,
+            isAppResumedProvider = { true },
+        ) { sentIntents.add(it) }
         val token5 = trackingEngine.unlockTokenManager.peekActiveToken()
         assertEquals(5, token5?.requestedExtensionMin)
+        assertEquals(com.scrollix.core.model.LimitTriggerReason.REELS, token5?.triggerReason)
 
-        controller.onUnlockButtonClicked(requestedExtensionMin = 10, isAppResumedProvider = { true }) { sentIntents.add(it) }
+        controller.onUnlockButtonClicked(
+            requestedExtensionMin = 10,
+            triggerReason = com.scrollix.core.model.LimitTriggerReason.REELS,
+            isAppResumedProvider = { true },
+        ) { sentIntents.add(it) }
         val token10 = trackingEngine.unlockTokenManager.peekActiveToken()
         assertEquals(10, token10?.requestedExtensionMin)
 

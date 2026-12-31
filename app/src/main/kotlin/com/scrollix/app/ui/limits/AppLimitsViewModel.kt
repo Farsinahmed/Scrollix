@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.scrollix.app.ScrollixAccessibilityService
 import com.scrollix.app.tracking.InstalledAppsProvider
 import com.scrollix.app.tracking.LaunchableAppInfo
+import com.scrollix.app.tracking.QuickUsageSnapshot
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingLiveState
 import com.scrollix.app.ui.auth.DeviceAuthHelper
@@ -15,10 +16,7 @@ import com.scrollix.app.ui.auth.SettingsGateHolder
 import com.scrollix.core.data.datastore.SettingsDataStore
 import com.scrollix.core.data.repository.LockRepository
 import com.scrollix.core.data.repository.UsageRepository
-import com.scrollix.core.domain.BaselineCalculator
 import com.scrollix.core.domain.BootInfo
-import com.scrollix.core.domain.CalibrationClassifier
-import com.scrollix.core.domain.EffectiveUsageCalculator
 import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.GateDecision
 import com.scrollix.core.domain.LimitEvaluator
@@ -27,24 +25,16 @@ import com.scrollix.core.domain.WallClock
 import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.AppSettings
 import com.scrollix.core.model.CountingMode
-import com.scrollix.core.model.DailyUsage
 import com.scrollix.core.model.DateKeyUtils
 import com.scrollix.core.model.LockState
-import com.scrollix.core.model.ScrollReliability
 import com.scrollix.core.model.TrackedApp
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -94,38 +84,25 @@ class AppLimitsViewModel @Inject constructor(
     private var pendingAction: ProtectedAction? = null
     private var pendingProtectedBlock: (suspend () -> Unit)? = null
     private val authRequestCounter = MutableStateFlow(0)
-    private val oneSecondTicker = flow {
-        while (true) {
-            emit(Unit)
-            delay(1_000L)
-        }
-    }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val usageForEffectiveDate = trackingEngine.liveState
-        .map { live ->
-            live.effectiveDate.ifBlank {
-                DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
-            }
-        }
-        .distinctUntilChanged()
-        .flatMapLatest { date -> usageRepository.observeUsageForDate(date) }
+    init {
+        viewModelScope.launch { trackingEngine.refreshSnapshotNow() }
+    }
 
     val uiState: StateFlow<AppLimitsUiState> = combine(
         trackingEngine.liveState,
+        trackingEngine.usageSnapshot,
         usageRepository.observeTrackedApps(),
-        usageForEffectiveDate,
         lockRepository.observeLockStates(),
         settingsDataStore.settings,
         combine(installedAppsFlow, loadingAppsFlow) { list, loading -> list to loading },
         combine(messageFlow, blockedFlow, accessibilityPromptFlow) { msg, blk, acc -> Triple(msg, blk, acc) },
-        combine(authRequestCounter, oneSecondTicker) { count, _ -> count },
+        authRequestCounter,
     ) { values ->
         val live = values[0] as TrackingLiveState
+        val snapshot = values[1] as QuickUsageSnapshot
         @Suppress("UNCHECKED_CAST")
-        val apps = values[1] as List<TrackedApp>
-        @Suppress("UNCHECKED_CAST")
-        val usages = (values[2] as List<DailyUsage>).associateBy { it.packageName }
+        val apps = values[2] as List<TrackedApp>
         @Suppress("UNCHECKED_CAST")
         val locks = (values[3] as List<LockState>).associateBy { it.packageName }
         val settings = values[4] as AppSettings
@@ -142,56 +119,27 @@ class AppLimitsViewModel @Inject constructor(
         val zone = wallClock.zone()
         val effDate = live.effectiveDate.ifBlank { DateKeyUtils.dateKeyFromEpochMillis(nowWall, zone) }
         val boot = bootInfo.bootCount()
-        val observeOnly = BaselineCalculator.isObserveOnly(
-            effDate,
-            settings.installDateKey,
-            settings.installTimestampMs,
-            settings.skipObserveBaseline,
-            zone,
-        )
+        val snapByPkg = snapshot.apps.associateBy { it.packageName }
 
         val rows = apps.map { app ->
-            val rel = settings.perAppReliability[app.packageName]
-                ?: AppCatalog.findByPackage(app.packageName)?.defaultReliability
-                ?: ScrollReliability.GOOD
-            val mode = if (app.scrollLimit <= 0) {
-                CountingMode.TIME_ONLY
-            } else {
-                CalibrationClassifier.resolveCountingMode(
-                    settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO,
-                    rel,
-                )
-            }
-            val usage = usages[app.packageName]
-            val liveSegMs = if (live.activeSupportedPackage == app.packageName && live.liveSegmentStartElapsed > 0L) {
-                (nowElapsed - live.liveSegmentStartElapsed).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            val liveScrolls = live.liveScrollCounts[app.packageName] ?: 0
-            val usedMs = EffectiveUsageCalculator.effectiveForegroundMs(usage) + liveSegMs
-            val scrolls = (usage?.scrollCount ?: 0) + liveScrolls
+            val snap = snapByPkg[app.packageName]
             val lockState = locks[app.packageName]
-            val locked = LimitEvaluator.isLocked(
-                app = app,
-                usage = usage,
-                liveSegmentMs = liveSegMs,
-                liveScrolls = liveScrolls,
+            val extensionGrant = settings.perAppLockExtensions[app.packageName]
+            val unlockRemMs = LimitEvaluator.remainingUnlockMs(
                 lockState = lockState,
                 nowElapsedMs = nowElapsed,
                 currentBootCount = boot,
-                observeOnly = observeOnly,
-                effectiveCountingMode = mode,
+                extensionGrant = extensionGrant,
+                effectiveDate = effDate,
             )
-            val unlockRemMs = LimitEvaluator.remainingUnlockMs(lockState, nowElapsed, boot)
             AppLimitRowState(
                 app = app,
                 isBuiltIn = AppCatalog.isSupported(app.packageName),
-                effectiveCountingMode = mode,
-                usedMsToday = usedMs,
-                scrollsToday = scrolls,
-                isLocked = locked,
-                observeOnly = observeOnly,
+                effectiveCountingMode = snap?.countingMode ?: if (app.scrollLimit <= 0) CountingMode.TIME_ONLY else CountingMode.SCROLL_AND_TIME,
+                usedMsToday = snap?.usedMs ?: 0L,
+                scrollsToday = snap?.scrollCount ?: 0,
+                isLocked = snap?.isLocked ?: false,
+                observeOnly = snapshot.observeOnly,
                 unlockMinutesRemaining = unlockRemMs?.let { ((it + 59_999L) / 60_000L).toInt() },
             )
         }
@@ -219,7 +167,7 @@ class AppLimitsViewModel @Inject constructor(
             rows = rows,
             installedApps = installedPair.first,
             loadingInstalledApps = installedPair.second,
-            observeOnly = observeOnly,
+            observeOnly = snapshot.observeOnly,
             statusMessage = msg,
             requiresAuthFor = pendingAuthCallback,
             blockedNoDeviceLock = blocked,

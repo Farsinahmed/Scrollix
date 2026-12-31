@@ -9,7 +9,9 @@ import com.scrollix.app.ScrollixAccessibilityService
 import com.scrollix.app.di.DebugWarningProvider
 import com.scrollix.app.notification.NotificationHelper
 import com.scrollix.app.tracking.InAppAlert
+import com.scrollix.app.tracking.QuickUsageSnapshot
 import com.scrollix.app.tracking.TrackingEngine
+import com.scrollix.app.tracking.TrackingLiveState
 import com.scrollix.app.tracking.UsageBootstrapHintReader
 import com.scrollix.app.ui.auth.DeviceAuthHelper
 import com.scrollix.core.data.datastore.SettingsDataStore
@@ -18,8 +20,6 @@ import com.scrollix.core.data.repository.MaintenanceRepository
 import com.scrollix.core.data.repository.UsageRepository
 import com.scrollix.core.domain.BaselineCalculator
 import com.scrollix.core.domain.BootInfo
-import com.scrollix.core.domain.CalibrationClassifier
-import com.scrollix.core.domain.EffectiveUsageCalculator
 import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.LimitEvaluator
 import com.scrollix.core.domain.TrackingHealthEvaluator
@@ -29,6 +29,8 @@ import com.scrollix.core.model.AppSettings
 import com.scrollix.core.model.ClockStatus
 import com.scrollix.core.model.CountingMode
 import com.scrollix.core.model.DateKeyUtils
+import com.scrollix.core.model.FlushCheckpoint
+import com.scrollix.core.model.LockState
 import com.scrollix.core.model.ScrollReliability
 import com.scrollix.core.model.TrackingHealthState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -114,24 +116,27 @@ class DashboardViewModel @Inject constructor(
         .distinctUntilChanged()
         .flatMapLatest { date -> usageRepository.observeUsageForDate(date) }
 
+    init {
+        viewModelScope.launch { trackingEngine.refreshSnapshotNow() }
+    }
+
     val uiState: StateFlow<DashboardUiState> = combine(
         trackingEngine.liveState,
-        usageRepository.observeTrackedApps(),
+        trackingEngine.usageSnapshot,
         usageForEffectiveDate,
         lockRepository.observeLockStates(),
         settingsDataStore.settings,
         usageRepository.observeCheckpoint(),
         combine(refreshTick, oneSecondTicker) { tick, _ -> tick },
     ) { values ->
-        val live = values[0] as com.scrollix.app.tracking.TrackingLiveState
-        @Suppress("UNCHECKED_CAST")
-        val apps = values[1] as List<com.scrollix.core.model.TrackedApp>
+        val live = values[0] as TrackingLiveState
+        val snapshot = values[1] as QuickUsageSnapshot
         @Suppress("UNCHECKED_CAST")
         val usages = (values[2] as List<com.scrollix.core.model.DailyUsage>).associateBy { it.packageName }
         @Suppress("UNCHECKED_CAST")
-        val locks = (values[3] as List<com.scrollix.core.model.LockState>).associateBy { it.packageName }
+        val locks = (values[3] as List<LockState>).associateBy { it.packageName }
         val settings = values[4] as AppSettings
-        val checkpoint = values[5] as com.scrollix.core.model.FlushCheckpoint?
+        val checkpoint = values[5] as FlushCheckpoint?
 
         val effDate = live.effectiveDate.ifBlank {
             DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
@@ -140,13 +145,7 @@ class DashboardViewModel @Inject constructor(
         val boot = bootInfo.bootCount()
         val zone = wallClock.zone()
 
-        val observeOnly = BaselineCalculator.isObserveOnly(
-            effectiveDate = effDate,
-            installDateKey = settings.installDateKey,
-            installTimestampMs = settings.installTimestampMs,
-            skipObserve = settings.skipObserveBaseline,
-            zoneId = zone,
-        )
+        val observeOnly = snapshot.observeOnly
         val baselineDay = if (settings.installDateKey.isNotBlank()) {
             BaselineCalculator.collectingDayNumber(effDate, settings.installDateKey, settings.installTimestampMs, zone)
         } else {
@@ -167,66 +166,41 @@ class DashboardViewModel @Inject constructor(
             currentBootCount = boot,
         )
 
-        var totalMs = 0L
         var totalScrolls = 0
         var totalGapMs = 0L
 
-        val cards = apps.map { app ->
-            val row = usages[app.packageName]
-            val liveSeg = if (live.activeSupportedPackage == app.packageName && live.liveSegmentStartElapsed > 0L) {
-                (nowElapsed - live.liveSegmentStartElapsed).coerceAtLeast(0L)
-            } else {
-                0L
+        val cards = snapshot.apps.map { item ->
+            totalGapMs += usages[item.packageName]?.trackingGapMs ?: 0L
+            if (item.countingMode != CountingMode.TIME_ONLY) {
+                totalScrolls += item.scrollCount
             }
-            val liveScroll = live.liveScrollCounts[app.packageName] ?: 0
-            val usedMs = EffectiveUsageCalculator.liveUsedMs(row, liveSeg)
-            val scrollCount = (row?.scrollCount ?: 0) + liveScroll
-            totalGapMs += row?.trackingGapMs ?: 0L
-            totalMs += usedMs
-
-            val rel = settings.perAppReliability[app.packageName]
-                ?: AppCatalog.findByPackage(app.packageName)?.defaultReliability
+            val rel = settings.perAppReliability[item.packageName]
+                ?: AppCatalog.findByPackage(item.packageName)?.defaultReliability
                 ?: ScrollReliability.GOOD
-            val mode = if (app.scrollLimit <= 0) {
-                CountingMode.TIME_ONLY
-            } else {
-                CalibrationClassifier.resolveCountingMode(
-                    settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO,
-                    rel,
-                )
-            }
-            if (mode != CountingMode.TIME_ONLY) {
-                totalScrolls += scrollCount
-            }
-
-            val lockState = locks[app.packageName]
-            val isLocked = LimitEvaluator.isLocked(
-                app = app,
-                usage = row,
-                liveSegmentMs = liveSeg,
-                liveScrolls = liveScroll,
+            val lockState = locks[item.packageName]
+            val extensionGrant = settings.perAppLockExtensions[item.packageName]
+            val remUnlock = LimitEvaluator.remainingUnlockMs(
                 lockState = lockState,
                 nowElapsedMs = nowElapsed,
                 currentBootCount = boot,
-                observeOnly = observeOnly,
-                effectiveCountingMode = mode,
+                extensionGrant = extensionGrant,
+                effectiveDate = effDate,
             )
-            val remUnlock = LimitEvaluator.remainingUnlockMs(lockState, nowElapsed, boot)
             val unlockMin = remUnlock?.let { ((it + 59_999L) / 60_000L).toInt().coerceAtLeast(1) }
 
             AppDashboardCard(
-                packageName = app.packageName,
-                label = app.label,
-                enabled = app.enabled,
-                usedMs = usedMs,
-                timeLimitMin = app.timeLimitMin,
-                scrollCount = scrollCount,
-                scrollLimit = app.scrollLimit,
-                countingMode = mode,
+                packageName = item.packageName,
+                label = item.label,
+                enabled = item.enabled,
+                usedMs = item.usedMs,
+                timeLimitMin = item.timeLimitMin,
+                scrollCount = item.scrollCount,
+                scrollLimit = item.scrollLimit,
+                countingMode = item.countingMode,
                 reliability = rel,
-                isLocked = isLocked,
+                isLocked = item.isLocked,
                 unlockMinutesRemaining = unlockMin,
-                observeOnly = observeOnly,
+                observeOnly = item.observeOnly,
             )
         }
 
@@ -243,7 +217,7 @@ class DashboardViewModel @Inject constructor(
             observeOnly = observeOnly,
             baselineDayNumber = baselineDay,
             limitsStartDate = limitsStartDate,
-            totalUsedMsToday = totalMs,
+            totalUsedMsToday = snapshot.totalUsedMsToday,
             totalScrollsToday = totalScrolls,
             inAppAlerts = live.inAppAlerts,
             appCards = cards,
@@ -252,6 +226,7 @@ class DashboardViewModel @Inject constructor(
 
     fun refresh() {
         refreshTick.value += 1
+        viewModelScope.launch { trackingEngine.refreshSnapshotNow() }
     }
 
     fun startEnforcingNow() {
@@ -261,8 +236,13 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    fun createInAppUnlockNonce(packageName: String): String =
-        trackingEngine.unlockTokenManager.createToken(packageName).nonce
+    fun createInAppUnlockNonce(packageName: String): String {
+        val reason = trackingEngine.usageSnapshot.value.apps
+            .firstOrNull { it.packageName == packageName }
+            ?.lockReason
+            ?: com.scrollix.core.model.LimitTriggerReason.TIME
+        return trackingEngine.unlockTokenManager.createToken(packageName, triggerReason = reason).nonce
+    }
 
     fun snoozeBreakReminder() {
         trackingEngine.snoozeBreakReminder()

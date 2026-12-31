@@ -1,6 +1,7 @@
 package com.scrollix.app.overlay
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -21,6 +23,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -34,7 +37,7 @@ import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.core.domain.UnlockLaunchDecision
 import com.scrollix.core.domain.UnlockLaunchStrategy
 import com.scrollix.core.domain.UnlockToken
-import com.scrollix.core.model.AppCatalog
+import com.scrollix.core.model.LimitTriggerReason
 
 /**
  * Renders the opaque full-screen TYPE_ACCESSIBILITY_OVERLAY, pauses media via AudioFocus + KEYCODE_MEDIA_PAUSE,
@@ -54,6 +57,8 @@ class FocusOverlayController(
     private var overlayView: View? = null
     private var currentLayoutParams: WindowManager.LayoutParams? = null
     private var activeLockedPackage: String? = null
+    private var activeTriggerReason: LimitTriggerReason = LimitTriggerReason.TIME
+    private var showingStayOptions: Boolean = false
     private var statusMessageView: TextView? = null
     private var primaryMessage: String = DEFAULT_SUBTITLE
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -65,21 +70,31 @@ class FocusOverlayController(
 
     fun isOverlayVisible(): Boolean = overlayView != null
     fun currentPackage(): String? = activeLockedPackage
+    fun currentTriggerReason(): LimitTriggerReason = activeTriggerReason
     fun currentParams(): WindowManager.LayoutParams? = currentLayoutParams
     fun isAudioFocusHeld(): Boolean = audioFocusRequest != null
     fun hasActivePendingIntent(): Boolean = activePendingIntent != null
 
-    fun show(packageName: String) {
-        if (overlayView != null && activeLockedPackage == packageName) return
+    fun show(
+        packageName: String,
+        triggerReason: LimitTriggerReason = LimitTriggerReason.TIME,
+    ) {
+        if (overlayView != null && activeLockedPackage == packageName && activeTriggerReason == triggerReason) return
         if (overlayView != null) {
             hide()
         }
         activeLockedPackage = packageName
-        primaryMessage = DEFAULT_SUBTITLE
+        activeTriggerReason = triggerReason
+        showingStayOptions = false
+        primaryMessage = subtitleForReason(triggerReason)
 
         requestTransientMediaFocusAndPause()
-        service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-        attachOverlayView(packageName)
+        attachOverlayView(packageName, triggerReason)
+    }
+
+    private fun subtitleForReason(reason: LimitTriggerReason): String = when (reason) {
+        LimitTriggerReason.TIME -> "Daily time limit reached. Locked until local midnight."
+        LimitTriggerReason.REELS -> "Daily reel limit reached. Locked until local midnight."
     }
 
     fun hide() {
@@ -93,6 +108,7 @@ class FocusOverlayController(
         currentLayoutParams = null
         statusMessageView = null
         activeLockedPackage = null
+        showingStayOptions = false
         if (view != null) {
             runCatching { windowManager.removeViewImmediate(view) }
         }
@@ -100,11 +116,12 @@ class FocusOverlayController(
 
     fun onConfigurationChanged() {
         val pkg = activeLockedPackage ?: return
+        val reason = activeTriggerReason
         val existingView = overlayView ?: return
         runCatching { windowManager.removeViewImmediate(existingView) }
         overlayView = null
         statusMessageView = null
-        attachOverlayView(pkg)
+        attachOverlayView(pkg, reason)
     }
 
     fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean) {
@@ -119,8 +136,7 @@ class FocusOverlayController(
             cancelWatchdog()
             return
         }
-        // Keep the full-screen lock screen visible over Home after GLOBAL_ACTION_HOME until
-        // the user taps Close, Back, or an Extend option.
+        armFiveSecondWatchdogIfForeignForeground(packageName, isNeutral)
     }
 
     fun armFiveSecondWatchdogIfForeignForeground(packageName: String, isNeutral: Boolean) {
@@ -142,16 +158,26 @@ class FocusOverlayController(
 
     internal fun onUnlockButtonClicked(
         requestedExtensionMin: Int? = null,
+        triggerReason: LimitTriggerReason = activeTriggerReason,
         isAppResumedProvider: () -> Boolean = {
             ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         },
-        pendingIntentSender: (PendingIntent) -> Unit = { it.send() },
+        pendingIntentSender: (PendingIntent) -> Unit = { pi ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val opts = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                    .toBundle()
+                pi.send(uiContext, 0, null, null, null, null, opts)
+            } else {
+                pi.send()
+            }
+        },
     ) {
         val pkg = activeLockedPackage ?: return
         cancelActivePendingIntentAndNotification()
         cancelResumeCheck()
 
-        val token = trackingEngine.unlockTokenManager.createToken(pkg, requestedExtensionMin)
+        val token = trackingEngine.unlockTokenManager.createToken(pkg, requestedExtensionMin, triggerReason)
         activeTokenNonce = token.nonce
         val pendingIntent = buildUnlockPendingIntent(token)
         activePendingIntent = pendingIntent
@@ -240,9 +266,13 @@ class FocusOverlayController(
         notificationHelper.cancelUnlockNotification()
     }
 
-    private fun attachOverlayView(packageName: String) {
+    private fun attachOverlayView(
+        packageName: String,
+        triggerReason: LimitTriggerReason,
+    ) {
         val params = buildOverlayLayoutParams()
         val appLabel = trackingEngine.resolveAppLabel(packageName)
+        val snapItem = trackingEngine.usageSnapshot.value.apps.firstOrNull { it.packageName == packageName }
         val minTouchPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
             48f,
@@ -250,27 +280,40 @@ class FocusOverlayController(
         ).toInt()
         val padPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
-            24f,
+            20f,
             uiContext.resources.displayMetrics,
         ).toInt()
 
-        val closeToHome: () -> Unit = {
+        val backToHome: () -> Unit = {
+            trackingEngine.onLockPopupDismissedToHome()
             hide()
             service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         }
 
-        val container = object : LinearLayout(uiContext) {
+        var stayChoicesGroup: LinearLayout? = null
+        var primaryActionsGroup: LinearLayout? = null
+        var hintViewRef: TextView? = null
+
+        val handleSystemBack: () -> Boolean = {
+            // System Back NEVER unlocks or hides the lock popup over the app.
+            if (showingStayOptions) {
+                showingStayOptions = false
+                stayChoicesGroup?.visibility = View.GONE
+                primaryActionsGroup?.visibility = View.VISIBLE
+                hintViewRef?.text = "Choose Stay to extend with your screen lock, or Back to go Home."
+            }
+            true
+        }
+
+        val scrim = object : FrameLayout(uiContext) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    closeToHome()
-                    return true
+                    return handleSystemBack()
                 }
                 return super.dispatchKeyEvent(event)
             }
         }.apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#FF2A2E35"))
+            setBackgroundColor(Color.argb(185, 17, 24, 39))
             isClickable = true
             isFocusable = true
             isFocusableInTouchMode = true
@@ -278,8 +321,8 @@ class FocusOverlayController(
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val backCallback = OnBackInvokedCallback { closeToHome() }
-            container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            val backCallback = OnBackInvokedCallback { handleSystemBack() }
+            scrim.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
                     v.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
                         OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -295,26 +338,53 @@ class FocusOverlayController(
         }
 
         val maxCardWidthPx = minOf(
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 320f, uiContext.resources.displayMetrics).toInt(),
+            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 336f, uiContext.resources.displayMetrics).toInt(),
             (uiContext.resources.displayMetrics.widthPixels * 0.88f).toInt(),
         )
+        val cornerRadiusPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            22f,
+            uiContext.resources.displayMetrics,
+        )
+        val btnRadiusPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            14f,
+            uiContext.resources.displayMetrics,
+        )
+
+        val card = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = cornerRadiusPx
+                setStroke(2, Color.rgb(209, 250, 229))
+            }
+            elevation = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                16f,
+                uiContext.resources.displayMetrics,
+            )
+            setPadding(padPx, padPx, padPx, padPx)
+        }
+
         val iconSizePx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
-            72f,
+            60f,
             uiContext.resources.displayMetrics,
         ).toInt()
-
         val logoDrawable = runCatching { uiContext.packageManager.getApplicationIcon(packageName) }.getOrNull()
             ?: AppBrandDrawable(packageName)
         val grayscaleFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
         val logoView = ImageView(uiContext).apply {
             setImageDrawable(logoDrawable)
             colorFilter = grayscaleFilter
-            alpha = 0.85f
+            alpha = 0.88f
             layoutParams = LinearLayout.LayoutParams(iconSizePx, iconSizePx).apply {
                 bottomMargin = TypedValue.applyDimension(
                     TypedValue.COMPLEX_UNIT_DIP,
-                    16f,
+                    12f,
                     uiContext.resources.displayMetrics,
                 ).toInt()
             }
@@ -322,102 +392,191 @@ class FocusOverlayController(
 
         val titleView = TextView(uiContext).apply {
             text = "$appLabel is locked"
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(17, 24, 39))
             textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            width = maxCardWidthPx
         }
 
+        val liveMetricsLine = buildLiveStatsLine(snapItem)
         val subtitleView = TextView(uiContext).apply {
-            text = primaryMessage
-            setTextColor(Color.parseColor("#FFD2D6DF"))
-            textSize = 14f
+            text = if (liveMetricsLine.isNotBlank()) "$primaryMessage\n$liveMetricsLine" else primaryMessage
+            setTextColor(Color.rgb(75, 85, 99))
+            textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 8)
-            width = maxCardWidthPx
+            setPadding(0, 10, 0, 8)
         }
         statusMessageView = subtitleView
 
         val hintView = TextView(uiContext).apply {
-            text = "Choose an extension (requires your phone PIN, pattern, or password):"
-            setTextColor(Color.parseColor("#FF9BA3B4"))
+            text = "Choose Stay to extend with your screen lock, or Back to go Home."
+            setTextColor(Color.rgb(107, 114, 128))
             textSize = 12f
             gravity = Gravity.CENTER
-            setPadding(0, 4, 0, 20)
-            width = maxCardWidthPx
+            setPadding(0, 2, 0, 16)
         }
+        hintViewRef = hintView
 
-        val cornerRadiusPx = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            14f,
-            uiContext.resources.displayMetrics,
-        )
         val btnGapPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
             10f,
             uiContext.resources.displayMetrics,
         ).toInt()
 
-        val extend5Btn = Button(uiContext).apply {
-            text = "Extend 5 minutes"
+        val unitLabel = if (triggerReason == LimitTriggerReason.REELS) "reels" else "minutes"
+
+        val primaryGroup = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            visibility = if (showingStayOptions) View.GONE else View.VISIBLE
+        }
+        primaryActionsGroup = primaryGroup
+
+        val stayGroup = LinearLayout(uiContext).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            visibility = if (showingStayOptions) View.VISIBLE else View.GONE
+        }
+        stayChoicesGroup = stayGroup
+
+        val backBtn = Button(uiContext).apply {
+            text = "Back"
+            contentDescription = "Back to Home screen without unlocking $appLabel"
+            isAllCaps = false
+            setTextColor(Color.rgb(55, 65, 81))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(243, 244, 246))
+                cornerRadius = btnRadiusPx
+            }
+            minimumHeight = minTouchPx
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = btnGapPx
+            }
+            setOnClickListener { backToHome() }
+        }
+
+        val stayBtn = Button(uiContext).apply {
+            text = "Stay"
+            contentDescription = "Stay and extend $appLabel"
             isAllCaps = false
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FF00A86B"))
-                cornerRadius = cornerRadiusPx
+                setColor(Color.rgb(0, 168, 107))
+                cornerRadius = btnRadiusPx
             }
             minimumHeight = minTouchPx
-            layoutParams = LinearLayout.LayoutParams(maxCardWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                showingStayOptions = true
+                primaryGroup.visibility = View.GONE
+                stayGroup.visibility = View.VISIBLE
+                hintView.text = "Pick +5 or +10 $unitLabel, then confirm with your phone lock:"
+            }
+        }
+
+        primaryGroup.addView(backBtn)
+        primaryGroup.addView(stayBtn)
+
+        val extend5Btn = Button(uiContext).apply {
+            text = "+5 $unitLabel"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(0, 168, 107))
+                cornerRadius = btnRadiusPx
+            }
+            minimumHeight = minTouchPx
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
                 bottomMargin = btnGapPx
             }
-            setOnClickListener { onUnlockButtonClicked(requestedExtensionMin = 5) }
+            setOnClickListener {
+                onUnlockButtonClicked(requestedExtensionMin = 5, triggerReason = triggerReason)
+            }
         }
 
         val extend10Btn = Button(uiContext).apply {
-            text = "Extend 10 minutes"
+            text = "+10 $unitLabel"
             isAllCaps = false
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(0, 128, 82))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FF3B424D"))
-                cornerRadius = cornerRadiusPx
-                setStroke(1, Color.parseColor("#FF6B7280"))
+                setColor(Color.rgb(230, 247, 240))
+                cornerRadius = btnRadiusPx
+                setStroke(2, Color.rgb(0, 168, 107))
             }
             minimumHeight = minTouchPx
-            layoutParams = LinearLayout.LayoutParams(maxCardWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
                 bottomMargin = btnGapPx
             }
-            setOnClickListener { onUnlockButtonClicked(requestedExtensionMin = 10) }
+            setOnClickListener {
+                onUnlockButtonClicked(requestedExtensionMin = 10, triggerReason = triggerReason)
+            }
         }
 
-        val closeBtn = Button(uiContext).apply {
-            text = "Close"
-            contentDescription = "Close $appLabel lock screen and stay on Home"
+        val stayBackBtn = Button(uiContext).apply {
+            text = "Back"
+            contentDescription = "Close lock popup and go to Home screen"
             isAllCaps = false
-            setTextColor(Color.parseColor("#FFD2D6DF"))
+            setTextColor(Color.rgb(75, 85, 99))
             background = GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
-                cornerRadius = cornerRadiusPx
+                cornerRadius = btnRadiusPx
             }
             minimumHeight = minTouchPx
-            layoutParams = LinearLayout.LayoutParams(maxCardWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT)
-            setOnClickListener { closeToHome() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            setOnClickListener { backToHome() }
         }
 
-        container.addView(logoView)
-        container.addView(titleView)
-        container.addView(subtitleView)
-        container.addView(hintView)
-        container.addView(extend5Btn)
-        container.addView(extend10Btn)
-        container.addView(closeBtn)
+        stayGroup.addView(extend5Btn)
+        stayGroup.addView(extend10Btn)
+        stayGroup.addView(stayBackBtn)
+
+        card.addView(logoView)
+        card.addView(titleView)
+        card.addView(subtitleView)
+        card.addView(hintView)
+        card.addView(primaryGroup)
+        card.addView(stayGroup)
+
+        val cardParams = FrameLayout.LayoutParams(maxCardWidthPx, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        scrim.addView(card, cardParams)
 
         runCatching {
-            windowManager.addView(container, params)
-            container.requestFocus()
-            overlayView = container
+            windowManager.addView(scrim, params)
+            scrim.requestFocus()
+            overlayView = scrim
             currentLayoutParams = params
-        }.onFailure {
-            closeToHome()
+        }.onFailure { err ->
+            android.util.Log.e("ScrollixSession", "overlay_add_failed pkg=$packageName", err)
+            backToHome()
+        }
+    }
+
+    private fun buildLiveStatsLine(item: com.scrollix.app.tracking.QuickUsageAppItem?): String {
+        if (item == null) return ""
+        val totalSec = item.usedMs / 1000L
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        val usedStr = if (min == 0L) "${sec}s" else "${min}m ${sec}s"
+        val timePart = if (item.timeLimitMin > 0) "$usedStr / ${item.timeLimitMin}m" else usedStr
+        return if (item.scrollLimit > 0 && item.countingMode != com.scrollix.core.model.CountingMode.TIME_ONLY) {
+            "Today: $timePart · ${item.scrollCount} / ${item.scrollLimit} reels"
+        } else {
+            "Today: $timePart"
         }
     }
 

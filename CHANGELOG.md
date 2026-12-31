@@ -4,6 +4,24 @@ All notable changes and releases for **Scrollix**.
 
 ---
 
+## [1.1.1] — Single-Source Tracking, Instant Reel/Time Blocking & Stay Extensions
+
+### Highlights
+- **Single Source of Truth Across App, Side Panel & Blocker:** Removed divergent `UsageStats` bucket inflation so Dashboard, App Limits, the Floating Edge panel, and Focus lock enforcement all read the same live Accessibility-backed counters and snapshot (`TrackingEngine.usageSnapshot`), with one-time cleanup of prior inflated totals.
+- **Instant Time & Reel Blocking:** Active foreground time and short-form vertical swipes enforce limits immediately mid-session (without waiting 7 days of observe-only mode by default) and self-heal screen-interactive recovery after device unlock.
+- **Modal Focus Popup (`Stay` & `Back`):** Displays a compact lock popup over the blocked app with **Back** (goes Home and re-locks on reopen) and **Stay** (`+5` or `+10` minutes when locked by time, `+5` or `+10` reels when locked by scrolls), confirmed via your phone's screen lock (`BiometricPrompt` / Android 10 fallback).
+- **Consistent Midnight Resets:** Locks, counters, and extensions reset cleanly on local midnight.
+
+---
+
+## [1.1.0] — Add Custom Apps, Live Flow Updates & Short-Form Filtering
+
+### Highlights
+- **Add Any Installed App:** Search installed launchable apps from **App Limits → + Add App** and restrict time, general vertical swipes, or both.
+- **Short-Form Feed Filtering:** Restricted native scroll counting on Instagram Reels and YouTube Shorts views plus supported browser Shorts/Reels URLs, while refreshing UI cards live via Flows.
+
+---
+
 ## [1.0.0] — Initial Production Release
 
 ### Highlights

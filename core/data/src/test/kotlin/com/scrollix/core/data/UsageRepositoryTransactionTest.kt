@@ -113,7 +113,7 @@ class UsageRepositoryTransactionTest {
     }
 
     @Test
-    fun `flushAndReconcileOrderIndependence`() = runTest {
+    fun `systemReconciliationDoesNotOverrideSingleSourceAccessibilityMs`() = runTest {
         val pkg = AppCatalog.INSTAGRAM_PACKAGE
         val cp = FlushCheckpoint(
             lastSeenWallMs = 1_000L,
@@ -123,16 +123,15 @@ class UsageRepositoryTransactionTest {
             heartbeatElapsedMs = 1_000L,
         )
         repo.flushAtomic(listOf(PendingFlushUsage("2026-12-19", pkg, 40_000L, 5)), emptyList(), cp)
-        repo.applySystemReconciliation("2026-12-19", mapOf(pkg to 70_000L), reconciledAtElapsed = 2_000L)
+        repo.applySystemReconciliation("2026-12-19", mapOf(pkg to 2_640_000L), reconciledAtElapsed = 2_000L)
         repo.flushAtomic(listOf(PendingFlushUsage("2026-12-19", pkg, 15_000L, 2)), emptyList(), cp)
 
         val row = repo.getUsageForDate("2026-12-19").single()
-        // 70_000 + (55_000 - 40_000) = 85_000
-        assertEquals(85_000L, EffectiveUsageCalculator.effectiveForegroundMs(row))
+        assertEquals(55_000L, EffectiveUsageCalculator.effectiveForegroundMs(row))
     }
 
     @Test
-    fun `clearAbsentPackagesErasesStaleSystemMsWhileKeepingAccessibilityMs`() = runTest {
+    fun `clearWronglyStoredTotalsWipesPoisonedRowsAndLockStates`() = runTest {
         val yt = AppCatalog.YOUTUBE_PACKAGE
         val cp = FlushCheckpoint(
             lastSeenWallMs = 1_000L,
@@ -141,14 +140,11 @@ class UsageRepositoryTransactionTest {
             lastSeenBootCount = 1,
             heartbeatElapsedMs = 1_000L,
         )
-        repo.flushAtomic(listOf(PendingFlushUsage("2026-12-19", yt, 60_000L, 1)), emptyList(), cp)
+        repo.flushAtomic(listOf(PendingFlushUsage("2026-12-19", yt, 2_640_000L, 1)), emptyList(), cp)
         repo.applySystemReconciliation("2026-12-19", mapOf(yt to 7_200_000L), reconciledAtElapsed = 2_000L)
-        assertEquals(7_200_000L, EffectiveUsageCalculator.effectiveForegroundMs(repo.getUsageForDate("2026-12-19").single()))
 
-        repo.applySystemReconciliation("2026-12-19", emptyMap(), reconciledAtElapsed = 3_000L, clearAbsentPackages = true)
-        val cleared = repo.getUsageForDate("2026-12-19").single()
-        assertNull(cleared.systemMs)
-        assertEquals(60_000L, EffectiveUsageCalculator.effectiveForegroundMs(cleared))
+        repo.clearWronglyStoredTotals("2026-12-19")
+        assertTrue(repo.getUsageForDate("2026-12-19").isEmpty())
     }
 
     @Test

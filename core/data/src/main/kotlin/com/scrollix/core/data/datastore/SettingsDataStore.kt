@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.scrollix.core.model.AppSettings
 import com.scrollix.core.model.CountingMode
 import com.scrollix.core.model.DateKeyUtils
+import com.scrollix.core.model.LockExtensionGrant
 import com.scrollix.core.model.ScrollReliability
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -55,7 +56,8 @@ class SettingsDataStore @Inject constructor(
                 .mapValues { runCatching { CountingMode.valueOf(it.value) }.getOrDefault(CountingMode.AUTO) },
             perAppReliability = decodeMap<String>(prefs[KEY_RELIABILITY_MAP])
                 .mapValues { runCatching { ScrollReliability.valueOf(it.value) }.getOrDefault(ScrollReliability.GOOD) },
-            skipObserveBaseline = prefs[KEY_SKIP_OBSERVE] ?: false,
+            perAppLockExtensions = decodeMap<LockExtensionGrant>(prefs[KEY_LOCK_EXTENSIONS_MAP]),
+            skipObserveBaseline = prefs[KEY_SKIP_OBSERVE] ?: true,
             installTimestampMs = prefs[KEY_INSTALL_TS_MS] ?: 0L,
             installDateKey = prefs[KEY_INSTALL_DATE_KEY] ?: "",
             onboardingCompleted = datastoreDone || syncDone,
@@ -155,6 +157,24 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
+    suspend fun setLockExtensionGrant(packageName: String, grant: LockExtensionGrant?) {
+        context.settingsDataStore.edit { prefs ->
+            val map = decodeMap<LockExtensionGrant>(prefs[KEY_LOCK_EXTENSIONS_MAP]).toMutableMap()
+            if (grant == null) {
+                map.remove(packageName)
+            } else {
+                map[packageName] = grant
+            }
+            prefs[KEY_LOCK_EXTENSIONS_MAP] = json.encodeToString(map)
+        }
+    }
+
+    suspend fun clearAllLockExtensions() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(KEY_LOCK_EXTENSIONS_MAP)
+        }
+    }
+
     suspend fun setSkipObserveBaseline(skip: Boolean) {
         context.settingsDataStore.edit { it[KEY_SKIP_OBSERVE] = skip }
     }
@@ -173,11 +193,13 @@ class SettingsDataStore @Inject constructor(
     suspend fun consumeOneTimeUsageSanitizationV1(): Boolean {
         var shouldRun = false
         context.settingsDataStore.edit { prefs ->
-            val alreadyDone = prefs[KEY_USAGE_TOTALS_SANITIZED_V1] ?: false
+            val alreadyDone = prefs[KEY_USAGE_TOTALS_SANITIZED_V2] ?: false
             if (!alreadyDone) {
                 shouldRun = true
+                prefs[KEY_USAGE_TOTALS_SANITIZED_V2] = true
                 prefs[KEY_USAGE_TOTALS_SANITIZED_V1] = true
                 prefs.remove(KEY_SENT_WARNINGS)
+                prefs.remove(KEY_LOCK_EXTENSIONS_MAP)
             }
         }
         return shouldRun
@@ -187,6 +209,7 @@ class SettingsDataStore @Inject constructor(
     suspend fun resetUsageSanitizationFlagForTest() {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(KEY_USAGE_TOTALS_SANITIZED_V1)
+            prefs.remove(KEY_USAGE_TOTALS_SANITIZED_V2)
         }
     }
 
@@ -195,6 +218,7 @@ class SettingsDataStore @Inject constructor(
             prefs.remove(KEY_SENT_WARNINGS)
             prefs.remove(KEY_SKIP_OBSERVE)
             prefs.remove(KEY_RELIABILITY_MAP)
+            prefs.remove(KEY_LOCK_EXTENSIONS_MAP)
         }
     }
 
@@ -219,6 +243,7 @@ class SettingsDataStore @Inject constructor(
         private val KEY_ALLOW_UNKNOWN_MAP = stringPreferencesKey("allow_unknown_map")
         private val KEY_COUNTING_MODE_MAP = stringPreferencesKey("counting_mode_map")
         private val KEY_RELIABILITY_MAP = stringPreferencesKey("reliability_map")
+        private val KEY_LOCK_EXTENSIONS_MAP = stringPreferencesKey("lock_extensions_map")
         private val KEY_SKIP_OBSERVE = booleanPreferencesKey("skip_observe_baseline")
         private val KEY_INSTALL_TS_MS = longPreferencesKey("install_ts_ms")
         private val KEY_INSTALL_DATE_KEY = stringPreferencesKey("install_date_key")
@@ -226,6 +251,7 @@ class SettingsDataStore @Inject constructor(
         private val KEY_FLOATING_SHORTCUT_ENABLED = booleanPreferencesKey("floating_shortcut_enabled")
         private val KEY_SENT_WARNINGS = stringSetPreferencesKey("sent_warnings")
         private val KEY_USAGE_TOTALS_SANITIZED_V1 = booleanPreferencesKey("usage_totals_sanitized_v1")
+        private val KEY_USAGE_TOTALS_SANITIZED_V2 = booleanPreferencesKey("usage_totals_sanitized_v2")
         private const val KEY_IS_ONBOARDING_COMPLETE = "isOnboardingComplete"
     }
 }

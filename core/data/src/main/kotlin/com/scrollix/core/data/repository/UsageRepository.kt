@@ -177,12 +177,13 @@ class UsageRepository @Inject constructor(
     }
 
     /**
-     * Clears previously poisoned reconciler totals across stored rows and resets [todayDate] usage totals.
+     * Clears previously poisoned reconciler totals across stored rows and resets [todayDate] usage & lock state.
      */
     suspend fun clearWronglyStoredTotals(todayDate: String) {
         database.withTransaction {
             dailyUsageDao.clearAllSystemReconciliation()
             dailyUsageDao.deleteByDate(todayDate)
+            database.lockStateDao().deleteAll()
             database.lockedIntervalDao().deleteOpenIntervals()
         }
     }

@@ -21,6 +21,7 @@ import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingHost
 import com.scrollix.core.data.datastore.SettingsDataStore
 import com.scrollix.core.data.repository.UsageRepository
+import com.scrollix.core.model.LimitTriggerReason
 import com.scrollix.core.model.ScrollSample
 import com.scrollix.core.model.WebBrowserCatalog
 import dagger.hilt.android.AndroidEntryPoint
@@ -115,7 +116,7 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
 
         if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             if (trackingEngine.canDropScrollEventImmediately(pkg)) return
-            val sample = extractScrollSample(pkg!!, event)
+            val sample = extractScrollSample(pkg!!, event, trackingEngine.nowElapsedMs())
             if (WebBrowserCatalog.isBrowser(pkg)) {
                 if (trackingEngine.needsBrowserProbeOnScroll(pkg)) {
                     val webMatch = BrowserUrlReader.resolveTrackedWebMatch(this, pkg)
@@ -145,7 +146,7 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
             if (pkg == packageName && !MainActivityForegroundTracker.isMainActivityForeground) {
                 return
             }
-            val elapsedMs = event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+            val elapsedMs = trackingEngine.nowElapsedMs()
             val webMatch = if (WebBrowserCatalog.isBrowser(pkg)) {
                 BrowserUrlReader.resolveTrackedWebMatch(this, pkg)
             } else {
@@ -263,9 +264,9 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
         }
     }
 
-    override fun showFocusOverlay(packageName: String) {
+    override fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason) {
         runOnMain {
-            overlayController?.show(packageName)
+            overlayController?.show(packageName, triggerReason)
             syncFloatingShortcutVisibility()
         }
     }
@@ -298,8 +299,8 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
             }
         }
         scope.launch {
-            trackingEngine.liveState.collect {
-                floatingShortcutController?.refreshIfVisible()
+            trackingEngine.usageSnapshot.collect { snapshot ->
+                floatingShortcutController?.updateSnapshot(snapshot)
             }
         }
         scope.launch {
@@ -366,9 +367,9 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
         fun extractScrollSample(
             packageName: String,
             event: AccessibilityEvent,
-            fallbackElapsedMs: Long = SystemClock.elapsedRealtime(),
+            overrideElapsedMs: Long? = null,
         ): ScrollSample {
-            val elapsed = event.eventTime.takeIf { it > 0L } ?: fallbackElapsedMs
+            val elapsed = overrideElapsedMs ?: (event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime())
             return ScrollSample(
                 packageName = packageName,
                 elapsedMs = elapsed,

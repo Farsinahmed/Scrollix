@@ -36,6 +36,8 @@ import com.scrollix.core.model.CountingMode
 import com.scrollix.core.model.DailyUsage
 import com.scrollix.core.model.DateKeyUtils
 import com.scrollix.core.model.FlushCheckpoint
+import com.scrollix.core.model.LimitTriggerReason
+import com.scrollix.core.model.LockExtensionGrant
 import com.scrollix.core.model.LockState
 import com.scrollix.core.model.ScrollDirection
 import com.scrollix.core.model.ScrollDirectionClassifier
@@ -104,6 +106,8 @@ data class QuickUsageAppItem(
     val countingMode: CountingMode,
     val isLocked: Boolean,
     val observeOnly: Boolean,
+    val lockReason: LimitTriggerReason? = null,
+    val unlockedUntilScrolls: Int? = null,
 )
 
 data class QuickUsageSnapshot(
@@ -131,7 +135,7 @@ data class TrackingLiveState(
 interface TrackingHost {
     fun setScrollEvents(enabled: Boolean)
     fun setBrowserContentEvents(enabled: Boolean) {}
-    fun showFocusOverlay(packageName: String)
+    fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason = LimitTriggerReason.TIME)
     fun hideFocusOverlay()
     fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean)
     fun postUsageWarningNotification(packageName: String, label: String, thresholdPct: Int)
@@ -174,6 +178,13 @@ class TrackingEngine @Inject constructor(
     private val _liveState = MutableStateFlow(TrackingLiveState())
     val liveState: StateFlow<TrackingLiveState> = _liveState.asStateFlow()
 
+    private val _usageSnapshot = MutableStateFlow(
+        QuickUsageSnapshot(observeOnly = false, totalUsedMsToday = 0L, apps = emptyList()),
+    )
+    val usageSnapshot: StateFlow<QuickUsageSnapshot> = _usageSnapshot.asStateFlow()
+
+    fun nowElapsedMs(): Long = elapsedClock.nowMs()
+
     private val deliveredTimestamps = ArrayDeque<Long>()
     private val pendingMsByDatePkg = mutableMapOf<Pair<String, String>, Long>()
     private val pendingScrollsByDatePkg = mutableMapOf<Pair<String, String>, Int>()
@@ -190,7 +201,6 @@ class TrackingEngine @Inject constructor(
     private var currentSegmentDateKey: String = ""
     private var currentSegmentSessionStartWallMs: Long = 0L
     private var currentSegmentSessionStartElapsed: Long = 0L
-    private var lastReconcileElapsedMs: Long = Long.MIN_VALUE
     private var lastClockGuardState: ClockGuardState? = null
     private var lastMaintenanceDate: String? = null
     private var firstFlushAfterStart = true
@@ -201,6 +211,8 @@ class TrackingEngine @Inject constructor(
     private var limitTimerTargetElapsedMs: Long = Long.MIN_VALUE
     private var unlockExpiryJob: Job? = null
     private var unlockExpiryTargetElapsedMs: Long = Long.MIN_VALUE
+    private var pendingDismissJob: Job? = null
+    private var maintenanceJob: Job? = null
 
     private val runtimeReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -239,10 +251,12 @@ class TrackingEngine @Inject constructor(
                 val hint = bootstrapHintReader.readBootstrapHint(getTrackedPackageSet())
                 val resolved = stateMachine.applyBootstrapHint(hint)
                 applyStateMachineTransition(resolved)
+            } else {
+                val eval = evaluateClockLocked()
+                evaluateLimitsAndTimersLocked(eval.effectiveDate, triggerOverlayAndTimers = false)
             }
 
             if (startLoop) startFlushLoop()
-            reconcileIfDue(force = true)
         }
     }
 
@@ -279,6 +293,8 @@ class TrackingEngine @Inject constructor(
     }
 
     internal suspend fun onHostDisconnectedSuspend() {
+        pendingDismissJob?.join()
+        maintenanceJob?.join()
         engineMutex.withLock {
             cancelAllTimers()
             closeCurrentSegmentLocked(elapsedClock.nowMs(), reason = "service_disconnected")
@@ -303,10 +319,51 @@ class TrackingEngine @Inject constructor(
     }
 
     fun onMainActivityForeground() {
-        scope.launch {
-            engineMutex.withLock {
-                host?.hideFocusOverlay()
-            }
+        pendingDismissJob = scope.launch { onMainActivityForegroundSuspend() }
+    }
+
+    internal suspend fun onMainActivityForegroundSuspend() {
+        engineMutex.withLock {
+            exitConfirmJob?.cancel()
+            limitTimerJob?.cancel()
+            unlockExpiryJob?.cancel()
+            closeCurrentSegmentLocked(elapsedClock.nowMs(), reason = "scrollix_foreground")
+            stateMachine.enterUnknown()
+            host?.setScrollEvents(isScreenInteractive)
+            host?.setBrowserContentEvents(false)
+            host?.hideFocusOverlay()
+            flushInternal(closeOpenSegment = true, triggerReconcile = false)
+        }
+    }
+
+    fun onLockPopupDismissedToHome() {
+        pendingDismissJob = scope.launch { onLockPopupDismissedToHomeSuspend() }
+    }
+
+    internal suspend fun onLockPopupDismissedToHomeSuspend() {
+        engineMutex.withLock {
+            limitTimerJob?.cancel()
+            unlockExpiryJob?.cancel()
+            closeCurrentSegmentLocked(elapsedClock.nowMs(), reason = "lock_back_to_home")
+            stateMachine.enterUnknown()
+            host?.setScrollEvents(isScreenInteractive)
+            host?.setBrowserContentEvents(false)
+            host?.hideFocusOverlay()
+            flushInternal(closeOpenSegment = true, triggerReconcile = false)
+        }
+    }
+
+    fun resolveReturnLaunchPackage(lockedPackage: String): String =
+        stateMachine.activeBrowserPackage ?: lockedPackage
+
+    suspend fun refreshSnapshotNow() {
+        engineMutex.withLock {
+            refreshTrackedAppsLocked()
+            val eval = evaluateClockLocked()
+            evaluateLimitsAndTimersLocked(
+                effectiveDate = eval.effectiveDate,
+                triggerOverlayAndTimers = currentSegmentPackage != null && isScreenInteractive,
+            )
         }
     }
 
@@ -354,13 +411,7 @@ class TrackingEngine @Inject constructor(
                 return@withLock
             }
             recordDiagWindowEvent(packageName)
-            if (!isDeviceInteractiveAndUnlocked()) {
-                if (isScreenInteractive || currentSegmentPackage != null) {
-                    stopTrackingForScreenOffOrLockLocked(reason = "device_locked_or_screen_off")
-                }
-                return@withLock
-            }
-            if (!isScreenInteractive) return@withLock
+            if (!ensureInteractiveRecoveredIfUnlockedLocked()) return@withLock
 
             val transition = stateMachine.onWindowStateChanged(
                 packageName = packageName,
@@ -400,13 +451,7 @@ class TrackingEngine @Inject constructor(
 
     internal suspend fun onBrowserUrlResolvedSuspend(browserPackage: String, resolvedWebTargetPackage: String?) {
         engineMutex.withLock {
-            if (!isDeviceInteractiveAndUnlocked()) {
-                if (isScreenInteractive || currentSegmentPackage != null) {
-                    stopTrackingForScreenOffOrLockLocked(reason = "device_locked_or_screen_off")
-                }
-                return@withLock
-            }
-            if (!isScreenInteractive) return@withLock
+            if (!ensureInteractiveRecoveredIfUnlockedLocked()) return@withLock
             val transition = stateMachine.onBrowserUrlTargetChanged(browserPackage, resolvedWebTargetPackage)
             applyStateMachineTransition(transition)
         }
@@ -425,13 +470,7 @@ class TrackingEngine @Inject constructor(
         isShortFormSurface: Boolean = true,
     ) {
         engineMutex.withLock {
-            if (!isDeviceInteractiveAndUnlocked()) {
-                if (isScreenInteractive || currentSegmentPackage != null) {
-                    stopTrackingForScreenOffOrLockLocked(reason = "device_locked_or_screen_off")
-                }
-                return@withLock
-            }
-            if (!isScreenInteractive) return@withLock
+            if (!ensureInteractiveRecoveredIfUnlockedLocked()) return@withLock
             recordDeliveredScroll(sample.elapsedMs)
 
             if (!bypassForegroundFilter) {
@@ -445,6 +484,7 @@ class TrackingEngine @Inject constructor(
             if (!isShortFormSurface) return@withLock
 
             val resolvedPkg = stateMachine.resolveAttributedPackage(sample.packageName)
+            if (resolvedPkg in _liveState.value.lockedPackages) return@withLock
             val effectiveSample = if (resolvedPkg == sample.packageName) sample else sample.copy(packageName = resolvedPkg)
 
             val settings = settingsDataStore.current()
@@ -481,6 +521,10 @@ class TrackingEngine @Inject constructor(
                 if (sessTick.triggerBreakReminder) {
                     triggerBreakReminder(effectiveSample.packageName, settings.breakSnoozeMin)
                 }
+                Log.i(
+                    SESSION_LOG_TAG,
+                    "scroll_counted app=${effectiveSample.packageName} delta=${result.countedScrolls}",
+                )
                 // Persist immediately so Flow/LiveData UI observers update without waiting for the periodic flush.
                 flushInternal(closeOpenSegment = false, triggerReconcile = false)
             }
@@ -499,62 +543,11 @@ class TrackingEngine @Inject constructor(
 
     suspend fun getQuickUsageSnapshot(): QuickUsageSnapshot = engineMutex.withLock {
         val eval = evaluateClockLocked()
-        val effectiveDate = eval.effectiveDate
-        val nowElapsed = elapsedClock.nowMs()
-        val boot = bootInfo.bootCount()
-        val settings = settingsDataStore.current()
-        usageRepository.seedTrackedAppsIfNeeded()
-        val apps = usageRepository.getTrackedApps()
-        val usages = usageRepository.getUsageForDate(effectiveDate).associateBy { it.packageName }
-        val lockStates = lockRepository.getLockStates().associateBy { it.packageName }
-        val observeOnly = BaselineCalculator.isObserveOnly(
-            effectiveDate,
-            settings.installDateKey,
-            settings.installTimestampMs,
-            settings.skipObserveBaseline,
-            wallClock.zone(),
+        evaluateLimitsAndTimersLocked(
+            effectiveDate = eval.effectiveDate,
+            triggerOverlayAndTimers = currentSegmentPackage != null && isScreenInteractive,
         )
-        var totalUsedMs = 0L
-        val items = apps.map { app ->
-            val merged = mergePendingUsage(effectiveDate, app.packageName, usages[app.packageName])
-            val liveSegMs = if (currentSegmentPackage == app.packageName && isScreenInteractive) {
-                (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-            val usedMs = EffectiveUsageCalculator.liveUsedMs(merged, liveSegMs)
-            val scrolls = merged?.scrollCount ?: 0
-            totalUsedMs += usedMs
-            val mode = resolveEffectiveCountingMode(app.packageName, settings)
-            val locked = LimitEvaluator.isLocked(
-                app = app,
-                usage = merged,
-                liveSegmentMs = liveSegMs,
-                liveScrolls = 0,
-                lockState = lockStates[app.packageName],
-                nowElapsedMs = nowElapsed,
-                currentBootCount = boot,
-                observeOnly = observeOnly,
-                effectiveCountingMode = mode,
-            )
-            QuickUsageAppItem(
-                packageName = app.packageName,
-                label = app.label,
-                enabled = app.enabled,
-                usedMs = usedMs,
-                timeLimitMin = app.timeLimitMin,
-                scrollCount = scrolls,
-                scrollLimit = app.scrollLimit,
-                countingMode = mode,
-                isLocked = locked,
-                observeOnly = observeOnly,
-            )
-        }
-        QuickUsageSnapshot(
-            observeOnly = observeOnly,
-            totalUsedMsToday = totalUsedMs,
-            apps = items,
-        )
+        _usageSnapshot.value
     }
 
     fun snoozeBreakReminder(snoozeMin: Int = 10) {
@@ -639,16 +632,35 @@ class TrackingEngine @Inject constructor(
     internal suspend fun handleUserPresent() {
         engineMutex.withLock {
             if (!isDeviceInteractiveAndUnlocked()) return@withLock
-            isScreenInteractive = true
-            _liveState.update { it.copy(isScreenInteractive = true) }
-            val res = stateMachine.enterUnknown()
-            host?.setScrollEvents(res.scrollEventsEnabled)
+            resumeInteractiveAfterUnlockLocked(applyBootstrap = true)
+        }
+    }
+
+    private suspend fun ensureInteractiveRecoveredIfUnlockedLocked(): Boolean {
+        if (!isDeviceInteractiveAndUnlocked()) {
+            if (isScreenInteractive || currentSegmentPackage != null) {
+                stopTrackingForScreenOffOrLockLocked(reason = "device_locked_or_screen_off")
+            }
+            return false
+        }
+        if (!isScreenInteractive) {
+            resumeInteractiveAfterUnlockLocked(applyBootstrap = false)
+        }
+        return true
+    }
+
+    private suspend fun resumeInteractiveAfterUnlockLocked(applyBootstrap: Boolean) {
+        isScreenInteractive = true
+        _liveState.update { it.copy(isScreenInteractive = true) }
+        val res = stateMachine.enterUnknown()
+        host?.setScrollEvents(res.scrollEventsEnabled)
+        if (applyBootstrap) {
             val hint = bootstrapHintReader.readBootstrapHint(getTrackedPackageSet())
             val resolved = stateMachine.applyBootstrapHint(hint)
             applyStateMachineTransition(resolved)
-            val eval = evaluateClockLocked()
-            evaluateLimitsAndTimersLocked(eval.effectiveDate)
         }
+        val eval = evaluateClockLocked()
+        evaluateLimitsAndTimersLocked(eval.effectiveDate)
     }
 
     internal suspend fun handleClockChanged() {
@@ -757,8 +769,9 @@ class TrackingEngine @Inject constructor(
 
         val activePkg = currentSegmentPackage
         if (activePkg != null) {
-            val deltaMs = (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
             val segDate = currentSegmentDateKey.ifBlank { effDate }
+            val wasAlreadyLocked = activePkg in _liveState.value.lockedPackages
+            val deltaMs = if (wasAlreadyLocked) 0L else (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
             if (deltaMs > 0L) {
                 val key = segDate to activePkg
                 pendingMsByDatePkg[key] = (pendingMsByDatePkg[key] ?: 0L) + deltaMs
@@ -811,30 +824,25 @@ class TrackingEngine @Inject constructor(
         pendingScrollsByDatePkg.clear()
         pendingGapMsByDatePkg.clear()
         pendingClosedSessions.clear()
-        val effDateLive = _liveState.value.effectiveDate
-        val liveMap = pendingScrollsByDatePkg
-            .filterKeys { it.first == effDateLive }
-            .mapKeys { it.key.second }
         _liveState.update {
             it.copy(
                 liveSegmentStartElapsed = if (currentSegmentPackage != null) currentSegmentStartElapsed else 0L,
-                liveScrollCounts = liveMap,
+                liveScrollCounts = emptyMap(),
             )
         }
 
         if (lastMaintenanceDate != null && lastMaintenanceDate != effDate) {
             lastMaintenanceDate = effDate
-            scope.launch { maintenanceRepository.runMaintenance() }
-        }
-        if (triggerReconcile) {
-            reconcileIfDue(force = false)
+            lockRepository.clearAllLockStates()
+            settingsDataStore.clearAllLockExtensions()
+            maintenanceJob = scope.launch { maintenanceRepository.runMaintenance() }
         }
         evaluateLimitsAndTimersLocked(effDate)
     }
 
     private fun closeCurrentSegmentLocked(nowElapsed: Long, reason: String) {
         val pkg = currentSegmentPackage ?: return
-        val delta = (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
+        val delta = if (pkg in _liveState.value.lockedPackages) 0L else (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
         if (delta > 0L) {
             val key = currentSegmentDateKey to pkg
             pendingMsByDatePkg[key] = (pendingMsByDatePkg[key] ?: 0L) + delta
@@ -874,35 +882,20 @@ class TrackingEngine @Inject constructor(
         Log.i(SESSION_LOG_TAG, "sanitized_usage_totals date=$todayDate")
     }
 
-    private suspend fun reconcileIfDue(force: Boolean) {
-        val nowElapsed = elapsedClock.nowMs()
-        if (!force && lastReconcileElapsedMs != Long.MIN_VALUE && nowElapsed - lastReconcileElapsedMs < RECONCILE_INTERVAL_MS) {
-            return
-        }
-        val eval = evaluateClockLocked()
-        if (eval.status == ClockStatus.CLOCK_SUSPECT) return
-        if (!bootstrapHintReader.hasUsageAccessPermission()) return
-        val sysMap = bootstrapHintReader.queryDailyForegroundMs(
-            effectiveDate = eval.effectiveDate,
-            clockSuspect = false,
-            closeOpenAtWindowEnd = isDeviceInteractiveAndUnlocked(),
-            trackedPackages = getTrackedPackageSet(),
-        )
-        lastReconcileElapsedMs = nowElapsed
-        usageRepository.applySystemReconciliation(
-            date = eval.effectiveDate,
-            systemMsByPackage = sysMap,
-            reconciledAtElapsed = nowElapsed,
-            clearAbsentPackages = true,
-            trackedPackageNames = getTrackedPackageSet(),
-        )
-        evaluateLimitsAndTimersLocked(eval.effectiveDate)
-    }
-
-    private suspend fun evaluateLimitsAndTimersLocked(effectiveDate: String) {
+    private suspend fun evaluateLimitsAndTimersLocked(
+        effectiveDate: String,
+        triggerOverlayAndTimers: Boolean = true,
+    ) {
         val nowElapsed = elapsedClock.nowMs()
         val boot = bootInfo.bootCount()
-        val settings = settingsDataStore.current()
+        var settings = settingsDataStore.current()
+        if (settings.perAppLockExtensions.values.any { it.dateKey.isNotBlank() && it.dateKey != effectiveDate }) {
+            settingsDataStore.clearAllLockExtensions()
+            lockRepository.clearAllLockStates()
+            settings = settingsDataStore.current()
+        }
+
+        usageRepository.seedTrackedAppsIfNeeded()
         val apps = usageRepository.getTrackedApps()
         val usages = usageRepository.getUsageForDate(effectiveDate).associateBy { it.packageName }
         val lockStates = lockRepository.getLockStates().associateBy { it.packageName }
@@ -914,29 +907,77 @@ class TrackingEngine @Inject constructor(
             zoneId = wallClock.zone(),
         )
 
+        val prevLockedSet = _liveState.value.lockedPackages
         val lockedSet = mutableSetOf<String>()
+        val reasonByPkg = mutableMapOf<String, LimitTriggerReason>()
+        val snapshotItems = mutableListOf<QuickUsageAppItem>()
+        var totalUsedMs = 0L
+
         for (app in apps) {
-            val usage = mergePendingUsage(effectiveDate, app.packageName, usages[app.packageName])
-            val liveSegMs = if (currentSegmentPackage == app.packageName && isScreenInteractive) {
+            val wasLockedBefore = app.packageName in prevLockedSet
+            val liveSegMs = if (currentSegmentPackage == app.packageName && isScreenInteractive && !wasLockedBefore) {
                 (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
             } else {
                 0L
             }
+            var usage = mergePendingUsage(effectiveDate, app.packageName, usages[app.packageName])
+            val liveScroll = pendingScrollsByDatePkg[effectiveDate to app.packageName] ?: 0
             val mode = resolveEffectiveCountingMode(app.packageName, settings)
-            val locked = LimitEvaluator.isLocked(
+            val extensionGrant = settings.perAppLockExtensions[app.packageName]
+            val triggerReason = LimitEvaluator.activeLockReason(
                 app = app,
                 usage = usage,
                 liveSegmentMs = liveSegMs,
-                liveScrolls = pendingScrollsByDatePkg[effectiveDate to app.packageName] ?: 0,
+                liveScrolls = liveScroll,
                 lockState = lockStates[app.packageName],
                 nowElapsedMs = nowElapsed,
                 currentBootCount = boot,
                 observeOnly = observeOnly,
                 effectiveCountingMode = mode,
+                extensionGrant = extensionGrant,
+                effectiveDate = effectiveDate,
             )
-            if (locked) {
+            if (triggerReason != null) {
                 lockedSet.add(app.packageName)
+                reasonByPkg[app.packageName] = triggerReason
+                // Commit accrued foreground delta on the exact transition into locked state so
+                // stored totals never drop below the limit on subsequent evaluations (no flicker!).
+                if (!wasLockedBefore && app.packageName == currentSegmentPackage && liveSegMs > 0L) {
+                    val segDate = currentSegmentDateKey.ifBlank { effectiveDate }
+                    val key = segDate to app.packageName
+                    pendingMsByDatePkg[key] = (pendingMsByDatePkg[key] ?: 0L) + liveSegMs
+                    currentSegmentStartElapsed = nowElapsed
+                    currentSegmentDateKey = effectiveDate
+                    usage = mergePendingUsage(effectiveDate, app.packageName, usages[app.packageName])
+                }
             }
+
+            val effectiveLiveSegForDisplay = if (app.packageName in lockedSet || !isScreenInteractive || currentSegmentPackage != app.packageName) {
+                0L
+            } else {
+                (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
+            }
+            val usedMs = EffectiveUsageCalculator.liveUsedMs(usage, effectiveLiveSegForDisplay)
+            val scrollCount = usage?.scrollCount ?: 0
+            totalUsedMs += usedMs
+            snapshotItems.add(
+                QuickUsageAppItem(
+                    packageName = app.packageName,
+                    label = app.label,
+                    enabled = app.enabled,
+                    usedMs = usedMs,
+                    timeLimitMin = app.timeLimitMin,
+                    scrollCount = scrollCount,
+                    scrollLimit = app.scrollLimit,
+                    countingMode = mode,
+                    isLocked = triggerReason != null,
+                    observeOnly = observeOnly,
+                    lockReason = triggerReason,
+                    unlockedUntilScrolls = extensionGrant
+                        ?.takeIf { it.dateKey == effectiveDate && it.bootCount == boot }
+                        ?.unlockedUntilScrolls,
+                ),
+            )
 
             // Smart warnings (50/80/90/100)
             val newlyTriggered = warningEvaluator.evaluate(
@@ -944,7 +985,7 @@ class TrackingEngine @Inject constructor(
                 app = app,
                 usage = usage,
                 liveSegmentMs = liveSegMs,
-                liveScrolls = pendingScrollsByDatePkg[effectiveDate to app.packageName] ?: 0,
+                liveScrolls = liveScroll,
                 thresholds = settings.warningThresholds,
                 observeOnly = observeOnly,
                 effectiveCountingMode = mode,
@@ -965,6 +1006,12 @@ class TrackingEngine @Inject constructor(
             }
         }
 
+        _usageSnapshot.value = QuickUsageSnapshot(
+            observeOnly = observeOnly,
+            totalUsedMsToday = totalUsedMs,
+            apps = snapshotItems,
+        )
+
         lockRepository.syncScreenOnLockedIntervals(
             currentlyLockedPackages = lockedSet,
             isScreenInteractive = isScreenInteractive,
@@ -973,10 +1020,24 @@ class TrackingEngine @Inject constructor(
         )
         _liveState.update { it.copy(lockedPackages = lockedSet) }
 
+        if (!triggerOverlayAndTimers) return
+
         val activeFg = currentSegmentPackage
         if (activeFg != null && isScreenInteractive) {
-            if (activeFg in lockedSet && !stateMachine.hasPendingExit()) {
-                host?.showFocusOverlay(activeFg)
+            if (activeFg in lockedSet) {
+                // Stop counting active usage while the lock popup blocks the app.
+                currentSegmentStartElapsed = nowElapsed
+                val trigger = reasonByPkg[activeFg] ?: LimitTriggerReason.TIME
+                if (activeFg !in prevLockedSet) {
+                    val snapItem = snapshotItems.firstOrNull { it.packageName == activeFg }
+                    Log.i(
+                        SESSION_LOG_TAG,
+                        "limit_reached app=$activeFg reason=$trigger usedMs=${snapItem?.usedMs ?: 0L} scrolls=${snapItem?.scrollCount ?: 0}",
+                    )
+                }
+                if (!com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground) {
+                    host?.showFocusOverlay(activeFg, trigger)
+                }
                 limitTimerJob?.cancel()
                 unlockExpiryJob?.cancel()
             } else {
@@ -985,16 +1046,32 @@ class TrackingEngine @Inject constructor(
                 val usage = mergePendingUsage(effectiveDate, activeFg, usages[activeFg])
                 val liveSeg = (nowElapsed - currentSegmentStartElapsed).coerceAtLeast(0L)
                 val lockState = lockStates[activeFg]
+                val extensionGrant = settings.perAppLockExtensions[activeFg]
                 if (app != null) {
                     val remLimit = LimitEvaluator.remainingTimeUntilLockMs(
-                        app, usage, liveSeg, lockState, nowElapsed, boot, observeOnly,
+                        app = app,
+                        usage = usage,
+                        liveSegmentMs = liveSeg,
+                        lockState = lockState,
+                        nowElapsedMs = nowElapsed,
+                        currentBootCount = boot,
+                        observeOnly = observeOnly,
+                        extensionGrant = extensionGrant,
+                        effectiveDate = effectiveDate,
                     )
                     scheduleLimitTimer(activeFg, remLimit)
-                    val remUnlock = LimitEvaluator.remainingUnlockMs(lockState, nowElapsed, boot)
+                    val remUnlock = LimitEvaluator.remainingUnlockMs(
+                        lockState = lockState,
+                        nowElapsedMs = nowElapsed,
+                        currentBootCount = boot,
+                        extensionGrant = extensionGrant,
+                        effectiveDate = effectiveDate,
+                    )
                     scheduleUnlockExpiryTimer(activeFg, remUnlock)
                 }
             }
         } else {
+            host?.hideFocusOverlay()
             limitTimerJob?.cancel()
             unlockExpiryJob?.cancel()
         }
@@ -1013,8 +1090,17 @@ class TrackingEngine @Inject constructor(
         return apps.filter { app ->
             val usage = mergePendingUsage(effectiveDate, app.packageName, usages[app.packageName])
             LimitEvaluator.isLocked(
-                app, usage, 0L, 0, lockStates[app.packageName], nowElapsed, boot, observeOnly,
-                resolveEffectiveCountingMode(app.packageName, settings),
+                app = app,
+                usage = usage,
+                liveSegmentMs = 0L,
+                liveScrolls = 0,
+                lockState = lockStates[app.packageName],
+                nowElapsedMs = nowElapsed,
+                currentBootCount = boot,
+                observeOnly = observeOnly,
+                effectiveCountingMode = resolveEffectiveCountingMode(app.packageName, settings),
+                extensionGrant = settings.perAppLockExtensions[app.packageName],
+                effectiveDate = effectiveDate,
             )
         }.map { it.packageName }.toSet()
     }
@@ -1093,6 +1179,9 @@ class TrackingEngine @Inject constructor(
                     if (!isDeviceInteractiveAndUnlocked() && (isScreenInteractive || currentSegmentPackage != null)) {
                         idleTicks = 0
                         stopTrackingForScreenOffOrLockLocked(reason = "device_locked_or_screen_off")
+                    } else if (!isScreenInteractive && isDeviceInteractiveAndUnlocked()) {
+                        idleTicks = 0
+                        resumeInteractiveAfterUnlockLocked(applyBootstrap = true)
                     } else if (currentSegmentPackage != null && isScreenInteractive) {
                         idleTicks = 0
                         flushInternal(closeOpenSegment = false)

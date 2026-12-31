@@ -1,6 +1,7 @@
 package com.scrollix.core.domain
 
 import com.scrollix.core.model.AppCatalog
+import com.scrollix.core.model.LimitTriggerReason
 import com.scrollix.core.model.UnlockFlowState
 import com.scrollix.core.model.UnlockReasonType
 import java.util.UUID
@@ -10,6 +11,7 @@ data class UnlockToken(
     val createdElapsedMs: Long,
     val nonce: String,
     val requestedExtensionMin: Int? = null,
+    val triggerReason: LimitTriggerReason = LimitTriggerReason.TIME,
 ) {
     val requestCode: Int
         get() = requestCodeForNonce(nonce)
@@ -30,10 +32,12 @@ class UnlockTokenManager(
     private var currentFlowState: UnlockFlowState? = null
     private var activePackage: String? = null
     private var activeRequestedExtensionMin: Int? = null
+    private var activeTriggerReason: LimitTriggerReason = LimitTriggerReason.TIME
 
     fun createToken(
         packageName: String,
         requestedExtensionMin: Int? = null,
+        triggerReason: LimitTriggerReason = LimitTriggerReason.TIME,
     ): UnlockToken {
         val validExt = requestedExtensionMin?.takeIf { it == 5 || it == 10 }
         val token = UnlockToken(
@@ -41,6 +45,7 @@ class UnlockTokenManager(
             createdElapsedMs = elapsedClock.nowMs(),
             nonce = nonceProvider(),
             requestedExtensionMin = validExt,
+            triggerReason = triggerReason,
         )
         activeToken = token
         return token
@@ -65,6 +70,7 @@ class UnlockTokenManager(
 
         activePackage = token.packageName
         activeRequestedExtensionMin = token.requestedExtensionMin
+        activeTriggerReason = token.triggerReason
         currentFlowState = UnlockFlowState.AUTH_PENDING
         return token.packageName
     }
@@ -72,6 +78,7 @@ class UnlockTokenManager(
     fun flowState(): UnlockFlowState? = currentFlowState
     fun activeUnlockPackage(): String? = activePackage
     fun activeExtensionMin(): Int? = activeRequestedExtensionMin
+    fun activeTriggerReason(): LimitTriggerReason = activeTriggerReason
 
     fun onAuthSucceeded() {
         if (currentFlowState == UnlockFlowState.AUTH_PENDING || currentFlowState == UnlockFlowState.AUTH_FAILED) {
@@ -89,6 +96,7 @@ class UnlockTokenManager(
         currentFlowState = UnlockFlowState.AUTH_CANCELLED
         activePackage = null
         activeRequestedExtensionMin = null
+        activeTriggerReason = LimitTriggerReason.TIME
     }
 
     fun onAuthLockedOut() {
@@ -108,6 +116,7 @@ class UnlockTokenManager(
         currentFlowState = null
         activePackage = null
         activeRequestedExtensionMin = null
+        activeTriggerReason = LimitTriggerReason.TIME
     }
 
     companion object {
