@@ -80,6 +80,7 @@ data class LockExtensionGrant(
     val dateKey: String,
     val bootCount: Int,
     val unlockedUntilScrolls: Int? = null,
+    val extensionBaselineScrolls: Int? = null,
 )
 
 /**

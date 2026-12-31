@@ -398,4 +398,55 @@ class FloatingShortcutTest {
         assertTrue(liveTexts.any { it.contains("1m 8s / 30m") && it.contains("13 / 150 scrolls") })
         controller.hideAll()
     }
+
+    @Test
+    fun `noSystemAccessibilityButtonFlagOrCallbackExistsAndPanelPersistsOffAcrossRestart`() = kotlinx.coroutines.runBlocking {
+        val scanRoots = listOf(
+            java.io.File("src/main"),
+            java.io.File("app/src/main"),
+            java.io.File("src/debug"),
+            java.io.File("app/src/debug"),
+        ).filter { it.exists() }
+        assertTrue(scanRoots.isNotEmpty())
+        scanRoots.flatMap { it.walkTopDown().filter { f -> f.isFile && (f.extension == "kt" || f.extension == "xml") }.toList() }
+            .forEach { file ->
+                val text = file.readText()
+                assertFalse("Unexpected flagRequestAccessibilityButton in ${file.path}", text.contains("flagRequestAccessibilityButton"))
+                assertFalse("Unexpected AccessibilityButtonCallback in ${file.path}", text.contains("AccessibilityButtonCallback"))
+                assertFalse("Unexpected accessibilityButtonController in ${file.path}", text.contains("accessibilityButtonController"))
+            }
+
+        val mockWm = Mockito.mock(WindowManager::class.java)
+        val mockRes = Mockito.mock(Resources::class.java)
+        Mockito.`when`(mockRes.displayMetrics).thenReturn(
+            DisplayMetrics().apply { density = 2f; widthPixels = 1080; heightPixels = 1920 },
+        )
+        val mockService = Mockito.mock(AccessibilityService::class.java)
+        Mockito.`when`(mockService.getSystemService(Context.WINDOW_SERVICE)).thenReturn(mockWm)
+        Mockito.`when`(mockService.resources).thenReturn(mockRes)
+        Mockito.`when`(mockService.packageName).thenReturn(context.packageName)
+
+        // Default after service enable in Settings: floatingShortcutEnabled is false -> no panel/handle shown.
+        val settings = SettingsDataStore(context)
+        val controller = FloatingShortcutController(mockService, { it(QuickUsageSnapshot(false, 0L, emptyList())) }, context)
+        assertFalse(settings.settings.first().floatingShortcutEnabled)
+        controller.setState(enabled = settings.settings.first().floatingShortcutEnabled, suppressed = false)
+        assertFalse(controller.isHandleVisible())
+        assertFalse(controller.isPopupVisible())
+
+        // Enabling in-app shows the side handle; disabling in-app hides it and persists false across restart.
+        settings.setFloatingShortcutEnabled(true)
+        assertTrue(settings.settings.first().floatingShortcutEnabled)
+        controller.setState(enabled = true, suppressed = false)
+        assertTrue(controller.isHandleVisible())
+
+        settings.setFloatingShortcutEnabled(false)
+        controller.setState(enabled = false, suppressed = false)
+        assertFalse(controller.isHandleVisible())
+
+        val reloadedSettings = SettingsDataStore(context)
+        assertFalse(reloadedSettings.settings.first().floatingShortcutEnabled)
+        controller.setState(enabled = reloadedSettings.settings.first().floatingShortcutEnabled, suppressed = false)
+        assertFalse(controller.isHandleVisible())
+    }
 }

@@ -143,6 +143,7 @@ class UnlockViewModel @Inject constructor(
         val safeAmount = amount.coerceIn(1, 60)
         val reason = _uiState.value.triggerReason
         viewModelScope.launch {
+            trackingEngine.flushNow()
             val nowElapsed = elapsedClock.nowMs()
             val nowWall = wallClock.nowMs()
             val zone = wallClock.zone()
@@ -150,10 +151,7 @@ class UnlockViewModel @Inject constructor(
                 DateKeyUtils.dateKeyFromEpochMillis(nowWall, zone)
             }
             val boot = bootInfo.bootCount()
-            val currentScrolls = trackingEngine.usageSnapshot.value.apps
-                .firstOrNull { it.packageName == pkg }
-                ?.scrollCount
-                ?: _uiState.value.scrollsToday
+            val currentScrolls = trackingEngine.getCurrentScrollCount(pkg)
 
             val unlockedUntilElapsed = if (reason == LimitTriggerReason.TIME) {
                 nowElapsed + safeAmount * 60_000L
@@ -165,12 +163,14 @@ class UnlockViewModel @Inject constructor(
                     dateKey = effDate,
                     bootCount = boot,
                     unlockedUntilScrolls = currentScrolls + safeAmount,
+                    extensionBaselineScrolls = currentScrolls,
                 )
             } else {
                 LockExtensionGrant(
                     dateKey = effDate,
                     bootCount = boot,
                     unlockedUntilScrolls = null,
+                    extensionBaselineScrolls = null,
                 )
             }
             val noteText = if (reason == LimitTriggerReason.REELS) {
@@ -191,7 +191,7 @@ class UnlockViewModel @Inject constructor(
                 zoneId = zone,
             )
             notificationHelper.cancelUnlockNotification()
-            trackingEngine.refreshSnapshotNow()
+            trackingEngine.onExtensionGranted(pkg)
             trackingEngine.unlockTokenManager.discard()
             _uiState.update { it.copy(flowState = UnlockFlowState.UNLOCKED) }
             onUnlocked(trackingEngine.resolveReturnLaunchPackage(pkg))

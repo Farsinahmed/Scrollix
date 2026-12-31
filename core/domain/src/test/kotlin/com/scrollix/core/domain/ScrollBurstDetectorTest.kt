@@ -82,4 +82,24 @@ class ScrollBurstDetectorTest {
         assertEquals(0, blocked.countedScrolls)
         assertFalse(blocked.usedUnknownDirection)
     }
+
+    @Test
+    fun `singleSwipeFlingTailExceeding400msAndZeroDeltaReplaysCountAtMostOnceForShortsAndReels`() {
+        val detector = ScrollBurstDetector()
+        val igCfg = AppCatalog.findByPackage(AppCatalog.INSTAGRAM_PACKAGE)!!.defaultThresholdConfig
+
+        // Realistic multi-event ViewPager/RecyclerView fling spanning 650ms (0, 80, 190, 310, 460, 650ms)
+        val flingTimestamps = listOf(1_000L, 1_080L, 1_190L, 1_310L, 1_460L, 1_650L)
+        val counted = flingTimestamps.sumOf { ts ->
+            detector.onSample(ScrollSample(pkg, ts, dx = 0, dy = 140), igCfg).countedScrolls
+        }
+        assertEquals(1, counted)
+
+        // Video loop, replay, pause, like, UI updates with (0, 0) never count on Reels/Shorts
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 4_000L, dx = 0, dy = 0), igCfg).countedScrolls)
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 8_000L, dx = 0, dy = 0), igCfg).countedScrolls)
+
+        // Next genuine swipe 10s later counts as 1
+        assertEquals(1, detector.onSample(ScrollSample(pkg, 12_000L, dx = 0, dy = 180), igCfg).countedScrolls)
+    }
 }

@@ -11,7 +11,7 @@ All tracking data stays strictly on your device—Scrollix requests **no `INTERN
 ## Key Features
 
 - **Per-App Time & Scroll Limits (+ Custom Apps):** Set independent daily time (minutes) and vertical scroll limits for **Instagram**, **YouTube**, **Facebook**, and **Snapchat** (including `youtube.com` and `instagram.com` in supported browsers), or add any installed app from **App Limits → + Add App**.
-- **Focus Lock Popup & Device-Credential Stay Extensions:** When either limit is reached, Scrollix pauses background media and shows a modal Focus popup over the app with **Stay** (`+5` or `+10` minutes for a time limit, `+5` or `+10` reels for a reel limit, confirmed with your phone's PIN, pattern, password, or biometric) and **Back** (returns Home while keeping the app locked until local midnight).
+- **Focus Lock Popup Over Home & Stay Extensions:** When a limit is reached or a locked app is reopened (icon, Recents, notification, or link), Scrollix immediately returns Home (`GLOBAL_ACTION_HOME`), pauses background media, and shows a single modal Focus popup over the Home screen with **Stay** (`+5` or `+10` minutes for time limits, `+5` or `+10` reels for reel limits, confirmed with your phone's PIN, pattern, password, or biometric) and **Back** (stays on Home while keeping the app locked until local midnight).
 - **Samsung-Style Floating Edge Shortcut:** An optional, semi-translucent `10dp` handle docked flush along the left or right screen edge. Tap or swipe inward to view a compact live usage popup across all four apps without leaving your current app.
 - **7-Day Baseline & Weekly Digital Reports:** Observes your natural habits for the first 7 days before enforcing limits (with an instant *"Start enforcing now"* option), then generates Monday–Sunday summaries of time saved, scrolls avoided, focus hours, and week-over-week trends.
 - **Smart Usage Warnings & Break Reminders:** Alerts at `50%`, `80%`, `90%`, and `100%` of daily limits, plus heads-up reminders with 10-minute snooze after 15 minutes of continuous scrolling.
@@ -35,7 +35,7 @@ All tracking data stays strictly on your device—Scrollix requests **no `INTERN
 
 Install **Scrollix** directly on any Android 11+ (API 30–34) phone without a PC:
 
-1. **Download the APK:** Open [GitHub Releases](https://github.com/Farsinahmed/Scrollix/releases) on your phone and download the latest `Scrollix-v1.1.1.apk`.
+1. **Download the APK:** Open [GitHub Releases](https://github.com/Farsinahmed/Scrollix/releases) on your phone and download the latest `Scrollix-v1.1.2.apk`.
 2. **Install the APK:** Tap the downloaded file in your **Downloads** folder (if prompted, tap **Settings → Allow from this source**, then **Install**).
 3. **Unlock Restricted Settings (Android 13 / 14+):** Before enabling Accessibility, open **Phone Settings → Apps → Scrollix → `⋮` (top-right menu) → Allow restricted settings** and confirm with your device PIN or biometric.
 4. **Finish 2-Step Setup:** Open **Scrollix**, tap **Continue** on the Privacy screen, allow **Accessibility Service** (and optionally Notifications / Battery Unrestricted), and tap **Finish Setup**.
@@ -78,4 +78,4 @@ For detailed instructions, OEM battery settings, or ADB installation, see the [D
 | [Tech Stack & Permissions](docs/TECH_STACK.md) | Complete dependency breakdown, Android permission mapping, and security/privacy design choices |
 | [Architecture Overview](docs/ARCHITECTURE.md) | 5-module layout, tracking engine, state machines, Room database schema, and navigation flow |
 | [Setup & Build Guide](docs/SETUP_GUIDE.md) | Prerequisites, Gradle debug/release APK build commands, ADB installation, and troubleshooting |
-| [Changelog](CHANGELOG.md) | Release history and feature summary (`v1.1.1`) |
+| [Changelog](CHANGELOG.md) | Release history and feature summary (`v1.1.2`) |

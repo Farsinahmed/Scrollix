@@ -27,7 +27,13 @@ object AppCatalog {
             priority = 1,
             defaultTimeLimitMin = 30,
             defaultScrollLimit = 150,
-            defaultThresholdConfig = ScrollThresholdConfig(approximate = false),
+            defaultThresholdConfig = ScrollThresholdConfig(
+                debounceMs = 450L,
+                settleGapMs = 320L,
+                minVerticalDeltaPx = 80,
+                allowUnknownDirection = false,
+                approximate = false,
+            ),
             defaultReliability = ScrollReliability.GOOD,
         ),
         SupportedAppConfig(
@@ -36,7 +42,13 @@ object AppCatalog {
             priority = 2,
             defaultTimeLimitMin = 30,
             defaultScrollLimit = 150,
-            defaultThresholdConfig = ScrollThresholdConfig(approximate = false),
+            defaultThresholdConfig = ScrollThresholdConfig(
+                debounceMs = 450L,
+                settleGapMs = 320L,
+                minVerticalDeltaPx = 80,
+                allowUnknownDirection = false,
+                approximate = false,
+            ),
             defaultReliability = ScrollReliability.GOOD,
         ),
         SupportedAppConfig(
@@ -45,7 +57,13 @@ object AppCatalog {
             priority = 3,
             defaultTimeLimitMin = 30,
             defaultScrollLimit = 150,
-            defaultThresholdConfig = ScrollThresholdConfig(approximate = false),
+            defaultThresholdConfig = ScrollThresholdConfig(
+                debounceMs = 450L,
+                settleGapMs = 320L,
+                minVerticalDeltaPx = 80,
+                allowUnknownDirection = false,
+                approximate = false,
+            ),
             defaultReliability = ScrollReliability.GOOD,
         ),
         SupportedAppConfig(
@@ -55,7 +73,10 @@ object AppCatalog {
             defaultTimeLimitMin = 20,
             defaultScrollLimit = 100,
             // Snapchat Spotlight/feed uses custom surfaces that can emit sparse TYPE_VIEW_SCROLLED events.
-            defaultThresholdConfig = ScrollThresholdConfig(approximate = true),
+            defaultThresholdConfig = ScrollThresholdConfig(
+                settleGapMs = 320L,
+                approximate = true,
+            ),
             defaultReliability = ScrollReliability.APPROXIMATE,
         ),
     )

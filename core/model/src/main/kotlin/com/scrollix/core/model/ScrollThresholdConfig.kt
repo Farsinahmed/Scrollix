@@ -35,9 +35,11 @@ data class ScrollThresholdConfig(
     val allowUnknownDirection: Boolean = true,
     val countingMode: CountingMode = CountingMode.AUTO,
     val approximate: Boolean = false,
+    val settleGapMs: Long = 0L,
 ) {
     companion object {
         const val DEFAULT_DEBOUNCE_MS = 400L
+        const val DEFAULT_SETTLE_GAP_MS = 320L
         const val MIN_DEBOUNCE_MS = 100L
         const val MAX_DEBOUNCE_MS = 2_000L
         const val DEFAULT_BURST_WINDOW_MS = 5_000L

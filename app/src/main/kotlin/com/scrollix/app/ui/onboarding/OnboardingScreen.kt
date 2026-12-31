@@ -251,7 +251,7 @@ private fun PermissionsChecklistStep(
 
         PermissionChecklistRow(
             title = "Accessibility Service",
-            reason = "Counts short-video scrolling and shows Focus lock popups.",
+            reason = "Counts short-video scrolling and shows Focus lock popups. Turn on \"Use Scrollix\" only — leave Android's \"Scrollix shortcut\" toggle off.",
             granted = state.accessibilityEnabled,
             actionLabel = "Allow",
             onAction = onAllowAccessibility,

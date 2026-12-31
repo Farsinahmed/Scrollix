@@ -224,10 +224,8 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
 
     private fun resolveNativeShortFormSurfaceForScroll(pkg: String, elapsedMs: Long): Boolean {
         if (!ShortFormSurfaceDetector.requiresShortFormFiltering(pkg)) return true
-        val stale = cachedSurfacePackage != pkg || (elapsedMs - cachedSurfaceCheckedElapsedMs) >= SURFACE_SCROLL_RECHECK_MS
-        if (stale) {
-            updateNativeShortFormSurfaceCache(pkg, elapsedMs)
-        }
+        // Always perform a fresh structural check so comment/like/share sheets block immediately.
+        updateNativeShortFormSurfaceCache(pkg, elapsedMs)
         return cachedSurfaceShortForm
     }
 
@@ -263,6 +261,12 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
             serviceInfo = info
         }
     }
+
+    override fun performHomeAction(): Boolean =
+        performGlobalAction(GLOBAL_ACTION_HOME)
+
+    override fun isOverlayVisible(): Boolean =
+        overlayController?.isOverlayVisible() == true
 
     override fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason) {
         runOnMain {
@@ -362,7 +366,6 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
 
     companion object {
         private const val SURFACE_CONTENT_THROTTLE_MS = 100L
-        private const val SURFACE_SCROLL_RECHECK_MS = 80L
 
         fun extractScrollSample(
             packageName: String,

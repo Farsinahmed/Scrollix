@@ -135,6 +135,8 @@ data class TrackingLiveState(
 interface TrackingHost {
     fun setScrollEvents(enabled: Boolean)
     fun setBrowserContentEvents(enabled: Boolean) {}
+    fun performHomeAction(): Boolean = false
+    fun isOverlayVisible(): Boolean = false
     fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason = LimitTriggerReason.TIME)
     fun hideFocusOverlay()
     fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean)
@@ -196,6 +198,9 @@ class TrackingEngine @Inject constructor(
     private var host: TrackingHost? = null
     private var receiverRegistered = false
     private var isScreenInteractive = true
+    private var activeHomeLockOverlayPkg: String? = null
+    private var lastBounceHomeElapsedMs: Long = Long.MIN_VALUE
+    private var returnLaunchBrowserPkg: String? = null
     private var currentSegmentPackage: String? = null
     private var currentSegmentStartElapsed: Long = 0L
     private var currentSegmentDateKey: String = ""
@@ -327,6 +332,9 @@ class TrackingEngine @Inject constructor(
             exitConfirmJob?.cancel()
             limitTimerJob?.cancel()
             unlockExpiryJob?.cancel()
+            returnLaunchBrowserPkg = stateMachine.activeBrowserPackage
+            activeHomeLockOverlayPkg = null
+            lastBounceHomeElapsedMs = Long.MIN_VALUE
             closeCurrentSegmentLocked(elapsedClock.nowMs(), reason = "scrollix_foreground")
             stateMachine.enterUnknown()
             host?.setScrollEvents(isScreenInteractive)
@@ -344,6 +352,9 @@ class TrackingEngine @Inject constructor(
         engineMutex.withLock {
             limitTimerJob?.cancel()
             unlockExpiryJob?.cancel()
+            activeHomeLockOverlayPkg = null
+            lastBounceHomeElapsedMs = Long.MIN_VALUE
+            returnLaunchBrowserPkg = null
             closeCurrentSegmentLocked(elapsedClock.nowMs(), reason = "lock_back_to_home")
             stateMachine.enterUnknown()
             host?.setScrollEvents(isScreenInteractive)
@@ -354,7 +365,29 @@ class TrackingEngine @Inject constructor(
     }
 
     fun resolveReturnLaunchPackage(lockedPackage: String): String =
-        stateMachine.activeBrowserPackage ?: lockedPackage
+        returnLaunchBrowserPkg ?: stateMachine.activeBrowserPackage ?: lockedPackage
+
+    suspend fun getCurrentScrollCount(pkg: String): Int = engineMutex.withLock {
+        val effDate = evaluateClockLocked().effectiveDate
+        val stored = usageRepository.getUsageForDate(effDate).firstOrNull { it.packageName == pkg }?.scrollCount ?: 0
+        val pending = pendingScrollsByDatePkg[effDate to pkg] ?: 0
+        stored + pending
+    }
+
+    suspend fun onExtensionGranted(pkg: String) {
+        engineMutex.withLock {
+            activeHomeLockOverlayPkg = null
+            lastBounceHomeElapsedMs = Long.MIN_VALUE
+            returnLaunchBrowserPkg = null
+            burstDetectors[pkg]?.reset()
+            refreshTrackedAppsLocked()
+            val eval = evaluateClockLocked()
+            evaluateLimitsAndTimersLocked(
+                effectiveDate = eval.effectiveDate,
+                triggerOverlayAndTimers = currentSegmentPackage != null && isScreenInteractive,
+            )
+        }
+    }
 
     suspend fun refreshSnapshotNow() {
         engineMutex.withLock {
@@ -413,6 +446,15 @@ class TrackingEngine @Inject constructor(
             recordDiagWindowEvent(packageName)
             if (!ensureInteractiveRecoveredIfUnlockedLocked()) return@withLock
 
+            val quickResolved = stateMachine.resolveAttributedPackage(packageName)
+            if (activeHomeLockOverlayPkg != null &&
+                quickResolved == activeHomeLockOverlayPkg &&
+                (elapsedMs - lastBounceHomeElapsedMs) < LOCK_BOUNCE_COOLDOWN_MS &&
+                host?.isOverlayVisible() == true
+            ) {
+                return@withLock
+            }
+
             val transition = stateMachine.onWindowStateChanged(
                 packageName = packageName,
                 activeImePackage = activeImePackage,
@@ -452,6 +494,9 @@ class TrackingEngine @Inject constructor(
     internal suspend fun onBrowserUrlResolvedSuspend(browserPackage: String, resolvedWebTargetPackage: String?) {
         engineMutex.withLock {
             if (!ensureInteractiveRecoveredIfUnlockedLocked()) return@withLock
+            if (resolvedWebTargetPackage == null) {
+                activeHomeLockOverlayPkg = null
+            }
             val transition = stateMachine.onBrowserUrlTargetChanged(browserPackage, resolvedWebTargetPackage)
             applyStateMachineTransition(transition)
         }
@@ -481,7 +526,13 @@ class TrackingEngine @Inject constructor(
                 if (!transition.countThisScroll) return@withLock
             }
 
-            if (!isShortFormSurface) return@withLock
+            if (!isShortFormSurface) {
+                Log.i(
+                    SESSION_LOG_TAG,
+                    "scroll_ignored app=${sample.packageName} reason=non_short_form_surface dx=${sample.dx} dy=${sample.dy}",
+                )
+                return@withLock
+            }
 
             val resolvedPkg = stateMachine.resolveAttributedPackage(sample.packageName)
             if (resolvedPkg in _liveState.value.lockedPackages) return@withLock
@@ -521,12 +572,32 @@ class TrackingEngine @Inject constructor(
                 if (sessTick.triggerBreakReminder) {
                     triggerBreakReminder(effectiveSample.packageName, settings.breakSnoozeMin)
                 }
+                val storedScrolls = usageRepository.getUsageForDate(effDate)
+                    .firstOrNull { it.packageName == effectiveSample.packageName }?.scrollCount ?: 0
+                val newTotalScrolls = storedScrolls + (pendingScrollsByDatePkg[key] ?: 0)
+                val extGrant = settings.perAppLockExtensions[effectiveSample.packageName]
+                val extSuffix = if (extGrant?.unlockedUntilScrolls != null &&
+                    extGrant.dateKey == effDate &&
+                    extGrant.bootCount == bootInfo.bootCount()
+                ) {
+                    val base = extGrant.extensionBaselineScrolls ?: 0
+                    val extTotal = (extGrant.unlockedUntilScrolls!! - base).coerceAtLeast(1)
+                    val extUsed = (newTotalScrolls - base).coerceAtLeast(0)
+                    " ext=${extUsed}/${extTotal}"
+                } else {
+                    ""
+                }
                 Log.i(
                     SESSION_LOG_TAG,
-                    "scroll_counted app=${effectiveSample.packageName} delta=${result.countedScrolls}",
+                    "scroll_counted app=${effectiveSample.packageName} dx=${sample.dx} dy=${sample.dy} dir=${result.direction} gapMs=${result.gapSinceLastEventMs} total=$newTotalScrolls$extSuffix",
                 )
                 // Persist immediately so Flow/LiveData UI observers update without waiting for the periodic flush.
                 flushInternal(closeOpenSegment = false, triggerReconcile = false)
+            } else {
+                Log.i(
+                    SESSION_LOG_TAG,
+                    "scroll_ignored app=${effectiveSample.packageName} reason=${result.dropReason ?: "filtered"} dx=${sample.dx} dy=${sample.dy} dir=${result.direction} gapMs=${result.gapSinceLastEventMs}",
+                )
             }
         }
     }
@@ -603,6 +674,8 @@ class TrackingEngine @Inject constructor(
 
     private suspend fun stopTrackingForScreenOffOrLockLocked(reason: String) {
         isScreenInteractive = false
+        activeHomeLockOverlayPkg = null
+        lastBounceHomeElapsedMs = Long.MIN_VALUE
         exitConfirmJob?.cancel()
         limitTimerJob?.cancel()
         unlockExpiryJob?.cancel()
@@ -684,7 +757,9 @@ class TrackingEngine @Inject constructor(
             burstDetectors[ended]?.reset()
             closeCurrentSegmentLocked(nowElapsed, reason = "app_exit")
             flushInternal(closeOpenSegment = true)
-            host?.hideFocusOverlay()
+            if (activeHomeLockOverlayPkg != ended) {
+                host?.hideFocusOverlay()
+            }
         }
 
         val active = transition.activeSupportedPackage
@@ -1025,7 +1100,7 @@ class TrackingEngine @Inject constructor(
         val activeFg = currentSegmentPackage
         if (activeFg != null && isScreenInteractive) {
             if (activeFg in lockedSet) {
-                // Stop counting active usage while the lock popup blocks the app.
+                // Stop counting active usage while kicking out of locked app to Home.
                 currentSegmentStartElapsed = nowElapsed
                 val trigger = reasonByPkg[activeFg] ?: LimitTriggerReason.TIME
                 if (activeFg !in prevLockedSet) {
@@ -1036,11 +1111,24 @@ class TrackingEngine @Inject constructor(
                     )
                 }
                 if (!com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground) {
-                    host?.showFocusOverlay(activeFg, trigger)
+                    val overlayAlreadyShownForPkg =
+                        activeHomeLockOverlayPkg == activeFg && host?.isOverlayVisible() == true
+                    val shouldBounceHome = activeHomeLockOverlayPkg != activeFg ||
+                        (!overlayAlreadyShownForPkg && (nowElapsed - lastBounceHomeElapsedMs) >= LOCK_BOUNCE_COOLDOWN_MS)
+                    if (shouldBounceHome) {
+                        lastBounceHomeElapsedMs = nowElapsed
+                        activeHomeLockOverlayPkg = activeFg
+                        Log.i(SESSION_LOG_TAG, "locked_app_bounced_home app=$activeFg reason=$trigger")
+                        host?.performHomeAction()
+                    }
+                    if (!overlayAlreadyShownForPkg) {
+                        host?.showFocusOverlay(activeFg, trigger)
+                    }
                 }
                 limitTimerJob?.cancel()
                 unlockExpiryJob?.cancel()
             } else {
+                activeHomeLockOverlayPkg = null
                 host?.hideFocusOverlay()
                 val app = apps.firstOrNull { it.packageName == activeFg }
                 val usage = mergePendingUsage(effectiveDate, activeFg, usages[activeFg])
@@ -1071,7 +1159,17 @@ class TrackingEngine @Inject constructor(
                 }
             }
         } else {
-            host?.hideFocusOverlay()
+            val anchoredHomePkg = activeHomeLockOverlayPkg
+            if (anchoredHomePkg != null &&
+                anchoredHomePkg in lockedSet &&
+                isScreenInteractive &&
+                !com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground
+            ) {
+                // Keep the single lock popup visible over Home after GLOBAL_ACTION_HOME exits the locked app.
+            } else {
+                activeHomeLockOverlayPkg = null
+                host?.hideFocusOverlay()
+            }
             limitTimerJob?.cancel()
             unlockExpiryJob?.cancel()
         }
@@ -1230,7 +1328,13 @@ class TrackingEngine @Inject constructor(
     }
 
     private fun buildConfigForApp(pkg: String, settings: com.scrollix.core.model.AppSettings): ScrollThresholdConfig {
-        val base = AppCatalog.findByPackage(pkg)?.defaultThresholdConfig ?: ScrollThresholdConfig()
+        val base = AppCatalog.findByPackage(pkg)?.defaultThresholdConfig
+            ?: ScrollThresholdConfig(
+                debounceMs = 450L,
+                settleGapMs = ScrollThresholdConfig.DEFAULT_SETTLE_GAP_MS,
+                minVerticalDeltaPx = 80,
+                allowUnknownDirection = false,
+            )
         return base.copy(
             debounceMs = settings.perAppScrollDebounceMs[pkg] ?: base.debounceMs,
             minVerticalDeltaPx = settings.perAppMinVerticalDeltaPx[pkg] ?: base.minVerticalDeltaPx,
@@ -1359,6 +1463,7 @@ class TrackingEngine @Inject constructor(
         const val FLUSH_INTERVAL_MS = 10_000L
         private const val IDLE_FLUSH_TICKS = 10
         private const val TIMER_RESCHEDULE_TOLERANCE_MS = 150L
+        private const val LOCK_BOUNCE_COOLDOWN_MS = 1_000L
         const val RECONCILE_INTERVAL_MS = 5 * 60_000L
         private const val MAX_RECENT_SESSION_LOGS = 100
         private const val SESSION_LOG_TAG = "ScrollixSession"

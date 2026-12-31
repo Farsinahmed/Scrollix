@@ -125,11 +125,17 @@ class OverlayAndUnlockFlowTest {
         assertTrue(controller.isOverlayVisible())
         assertTrue(controller.isAudioFocusHeld())
         assertEquals(com.scrollix.core.model.LimitTriggerReason.REELS, controller.currentTriggerReason())
-        // Does NOT immediately navigate away on show() — stays right over the locked app.
-        Mockito.verify(mockService, Mockito.never()).performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        // Showing same package again keeps a single popup without adding a duplicate window.
+        val addInvocationsAfterFirst = Mockito.mockingDetails(mockWindowManager).invocations
+            .count { it.method.name == "addView" }
+        controller.show(AppCatalog.INSTAGRAM_PACKAGE, com.scrollix.core.model.LimitTriggerReason.REELS)
+        val addInvocationsAfterSecond = Mockito.mockingDetails(mockWindowManager).invocations
+            .count { it.method.name == "addView" }
+        assertEquals(addInvocationsAfterFirst, addInvocationsAfterSecond)
 
-        // Neutral window keeps overlay visible
+        // Home launcher and neutral windows keep the Home-anchored lock popup visible
         controller.onForegroundPackageChanged("com.android.systemui", isNeutral = true)
+        controller.onForegroundPackageChanged("com.google.android.apps.nexuslauncher", isNeutral = false)
         assertTrue(controller.isOverlayVisible())
 
         // System Back key must NEVER unlock or dismiss the overlay

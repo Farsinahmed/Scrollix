@@ -118,7 +118,7 @@ fun SettingsScreen(
             title = { Text("Enable Accessibility for Shortcut") },
             text = {
                 Text(
-                    "Scrollix displays the slim edge handle safely via Android Accessibility without requiring Display Over Other Apps permission. Enable Scrollix Accessibility to activate it automatically when you return.",
+                    "Scrollix displays the slim edge handle safely via Android Accessibility without requiring Display Over Other Apps permission. Turn on \"Use Scrollix\" and leave Android's \"Scrollix shortcut\" toggle off.",
                 )
             },
             confirmButton = {
@@ -268,7 +268,7 @@ fun SettingsScreen(
                             color = ScrollixColors.InkDark,
                         )
                         Text(
-                            text = "Show a slim edge handle docked on the screen side to check live limits.",
+                            text = "Show a slim edge handle docked on the screen side to check live limits. Leave Android's \"Scrollix shortcut\" toggle off in Accessibility Settings.",
                             style = MaterialTheme.typography.bodySmall,
                             color = ScrollixColors.InkMuted,
                         )

@@ -4,6 +4,15 @@ All notable changes and releases for **Scrollix**.
 
 ---
 
+## [1.1.2] — Home Lock Bounce, Accurate Per-Reel Counting & Single Side Panel
+
+### Highlights
+- **Immediate Home Bounce & Single Lock Popup:** Reopening a locked app (icon, Recents, notification, or link) or hitting a limit mid-session immediately executes `GLOBAL_ACTION_HOME` and shows one modal Focus popup over the Home screen with **Stay** (extends +5/+10 minutes or reels after screen lock, then launches the app) and **Back** (remains on Home), eliminating in-app entry and repeat loops.
+- **Accurate Once-Per-Reel Swipe Counting:** Added continuous fling-tail quiet-gap suppression (`settleGapMs`), disabled `(0, 0)` `UNKNOWN` UI/replay counting on Instagram, YouTube, Facebook, and custom apps, tightened short-form sheet blockers, and anchored `+5` / `+10` reel extensions at `0` used upon grant.
+- **Single In-App Side Panel Control:** Keeps the floating side panel off until enabled inside Scrollix Settings (including after restart) and adds a clear note in Onboarding and Settings reminding users to leave Android's system `"Scrollix shortcut"` toggle off.
+
+---
+
 ## [1.1.1] — Single-Source Tracking, Instant Reel/Time Blocking & Stay Extensions
 
 ### Highlights

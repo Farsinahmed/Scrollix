@@ -125,18 +125,14 @@ class FocusOverlayController(
     }
 
     fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean) {
-        val lockedPkg = activeLockedPackage ?: return
         if (overlayView == null) return
 
         if (packageName == service.packageName && MainActivityForegroundTracker.isMainActivityForeground) {
             hide()
             return
         }
-        if (isNeutral || packageName == lockedPkg) {
-            cancelWatchdog()
-            return
-        }
-        armFiveSecondWatchdogIfForeignForeground(packageName, isNeutral)
+        // Popup lives over Home screen until user chooses Stay or Back (or MainActivity / screen-off closes it).
+        cancelWatchdog()
     }
 
     fun armFiveSecondWatchdogIfForeignForeground(packageName: String, isNeutral: Boolean) {

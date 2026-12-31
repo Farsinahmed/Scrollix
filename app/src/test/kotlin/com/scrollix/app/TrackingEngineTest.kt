@@ -588,4 +588,121 @@ class TrackingEngineTest {
             com.scrollix.app.overlay.MainActivityForegroundTracker.setForeground(false)
         }
     }
+
+    @Test
+    fun `lockedAppBounceHomeShowsOnePopupOverHomeWithNoRepeatLoopAndPlusFiveReelsAllowsFiveNewReels`() = runTest {
+        var homeActionCount = 0
+        var overlayVisibleFlag = false
+        val host = object : TrackingHost {
+            var scrollEnabledHistory = mutableListOf<Boolean>()
+            var shownOverlays = mutableListOf<String>()
+            var hideCount = 0
+
+            override fun setScrollEvents(enabled: Boolean) {
+                scrollEnabledHistory.add(enabled)
+            }
+
+            override fun performHomeAction(): Boolean {
+                homeActionCount++
+                return true
+            }
+
+            override fun isOverlayVisible(): Boolean = overlayVisibleFlag
+
+            override fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason) {
+                shownOverlays.add(packageName)
+                overlayVisibleFlag = true
+            }
+
+            override fun hideFocusOverlay() {
+                hideCount++
+                overlayVisibleFlag = false
+            }
+
+            override fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean) = Unit
+            override fun postUsageWarningNotification(packageName: String, label: String, thresholdPct: Int) = Unit
+            override fun postBreakReminderNotification(packageName: String, label: String) = Unit
+        }
+
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.INSTAGRAM_PACKAGE, timeLimitMin = 30, scrollLimit = 2)
+        engine.onHostConnectedSuspend(host, startLoop = false)
+
+        // Hit 2-reel limit in Instagram -> immediately bounces Home once and attaches ONE popup
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+        for (i in 1..2) {
+            elapsed.ms += 600L
+            engine.onScrollSampleSuspend(ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, 0, 140), isShortFormSurface = true)
+        }
+        assertEquals(1, homeActionCount)
+        assertEquals(1, host.shownOverlays.size)
+        assertTrue(overlayVisibleFlag)
+
+        // Trailing Instagram window event while animating out (<1s) + Launcher arriving on Home keep ONE popup, no loop
+        val hidesAtHomeArrival = host.hideCount
+        elapsed.ms += 100L
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+        elapsed.ms += 150L
+        engine.onWindowStateChangedSuspend("com.google.android.apps.nexuslauncher", null, elapsed.ms)
+        elapsed.ms += 700L
+        engine.flushNow()
+        assertEquals(1, homeActionCount)
+        assertEquals(1, host.shownOverlays.size)
+        assertTrue(overlayVisibleFlag)
+        assertEquals(hidesAtHomeArrival, host.hideCount)
+
+        // Tap Back -> stays Home and clears overlay; reopening locked app bounces Home again once
+        engine.onLockPopupDismissedToHomeSuspend()
+        assertFalse(overlayVisibleFlag)
+        elapsed.ms += 500L
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+        assertEquals(2, homeActionCount)
+        assertEquals(2, host.shownOverlays.size)
+
+        // Extend by +5 reels starting from 0 used (total=2 -> unlockedUntil=7)
+        val baseline = engine.getCurrentScrollCount(AppCatalog.INSTAGRAM_PACKAGE)
+        assertEquals(2, baseline)
+        settings.setLockExtensionGrant(
+            AppCatalog.INSTAGRAM_PACKAGE,
+            LockExtensionGrant(
+                dateKey = "2026-12-10",
+                bootCount = boot.count,
+                unlockedUntilScrolls = baseline + 5,
+                extensionBaselineScrolls = baseline,
+            ),
+        )
+        engine.onExtensionGranted(AppCatalog.INSTAGRAM_PACKAGE)
+        assertFalse(overlayVisibleFlag)
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+
+        // Watch 4 swipes with realistic fling tails (0, 90, 220, 430ms) + a replay (0, 0) event: only 4 counted!
+        for (reel in 1..4) {
+            elapsed.ms += 1_500L
+            for (tailOffset in listOf(0L, 90L, 220L, 430L)) {
+                engine.onScrollSampleSuspend(
+                    ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms + tailOffset, dx = 0, dy = 160),
+                    isShortFormSurface = true,
+                )
+            }
+            // Full replay / like / loop emission of (0, 0)
+            engine.onScrollSampleSuspend(
+                ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms + 2_000L, dx = 0, dy = 0),
+                isShortFormSurface = true,
+            )
+            elapsed.ms += 2_000L
+        }
+        assertEquals(6, engine.getCurrentScrollCount(AppCatalog.INSTAGRAM_PACKAGE))
+        assertFalse(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+
+        // Swiping past the 5th reel -> counts #5 -> immediately bounces Home and locks!
+        elapsed.ms += 1_500L
+        engine.onScrollSampleSuspend(
+            ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, dx = 0, dy = 160),
+            isShortFormSurface = true,
+        )
+        assertEquals(7, engine.getCurrentScrollCount(AppCatalog.INSTAGRAM_PACKAGE))
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+        assertEquals(3, homeActionCount)
+        assertTrue(overlayVisibleFlag)
+    }
 }

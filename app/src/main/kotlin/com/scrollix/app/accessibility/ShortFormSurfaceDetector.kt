@@ -22,6 +22,9 @@ object ShortFormSurfaceDetector {
         "com.google.android.youtube:id/modern_bottom_sheet_container",
         "com.google.android.youtube:id/bottom_sheet_container",
         "com.google.android.youtube:id/anchored_panel",
+        "com.google.android.youtube:id/reel_description_panel",
+        "com.google.android.youtube:id/reel_pivot_page_container",
+        "com.google.android.youtube:id/elements_dialog_fragment_container",
     )
 
     private val YOUTUBE_SHORTS_IDS = listOf(
@@ -48,6 +51,8 @@ object ShortFormSurfaceDetector {
         "com.instagram.android:id/bottom_sheet_drag_handle",
         "com.instagram.android:id/igds_bottom_sheet_layout",
         "com.instagram.android:id/action_bar_search_edit_text",
+        "com.instagram.android:id/direct_share_sheet_gridview",
+        "com.instagram.android:id/layout_dialog",
     )
 
     private val INSTAGRAM_REELS_IDS = listOf(
