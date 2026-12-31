@@ -26,6 +26,7 @@ data class ExportPayload(
     val unlockReasons: List<UnlockReason>,
     val baselines: List<Baseline>,
     val weeklyReports: List<WeeklyReport>,
+    val appLabelsByPackage: Map<String, String> = emptyMap(),
 )
 
 @Singleton
@@ -49,11 +50,13 @@ class DataExportManager @Inject constructor(
 
     suspend fun exportToTempFile(format: ExportFormat): File {
         cleanupTempExports()
+        val appLabels = usageRepository.getTrackedApps().associate { it.packageName to it.label }
         val payload = ExportPayload(
             dailyUsage = usageRepository.getAllUsage(),
             unlockReasons = lockRepository.getAllUnlockReasons(),
             baselines = baselineRepository.getBaselines(),
             weeklyReports = reportRepository.getAll(),
+            appLabelsByPackage = appLabels,
         )
         val ext = if (format == ExportFormat.JSON) "json" else "csv"
         val file = File(exportDir(), "scrollix_export.$ext")
@@ -75,14 +78,18 @@ class DataExportManager @Inject constructor(
         sb.appendLine("report_type,date,app,screen_time_min,scrolls_approx,focus_min,saved_min,unlock_reason,note")
         payload.dailyUsage.forEach { u ->
             val effMin = EffectiveUsageCalculator.effectiveForegroundMs(u) / 60_000L
-            val appName = com.scrollix.core.model.AppCatalog.findByPackage(u.packageName)?.displayName ?: u.packageName
+            val appName = payload.appLabelsByPackage[u.packageName]
+                ?: com.scrollix.core.model.AppCatalog.findByPackage(u.packageName)?.displayName
+                ?: u.packageName
             val appCell = escapeCsvCell("$appName (${u.packageName})")
             sb.appendLine(
                 "daily_summary,${escapeCsvCell(u.date)},$appCell,$effMin,${u.scrollCount},,,,",
             )
         }
         payload.unlockReasons.forEach { r ->
-            val appName = com.scrollix.core.model.AppCatalog.findByPackage(r.packageName)?.displayName ?: r.packageName
+            val appName = payload.appLabelsByPackage[r.packageName]
+                ?: com.scrollix.core.model.AppCatalog.findByPackage(r.packageName)?.displayName
+                ?: r.packageName
             val appCell = escapeCsvCell("$appName (${r.packageName})")
             sb.appendLine(
                 "unlock_log,${escapeCsvCell(r.date)},$appCell,,,,,,${escapeCsvCell(r.reason.label)},${escapeCsvCell(r.note ?: "")}",

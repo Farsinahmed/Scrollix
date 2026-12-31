@@ -170,6 +170,26 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
+    suspend fun consumeOneTimeUsageSanitizationV1(): Boolean {
+        var shouldRun = false
+        context.settingsDataStore.edit { prefs ->
+            val alreadyDone = prefs[KEY_USAGE_TOTALS_SANITIZED_V1] ?: false
+            if (!alreadyDone) {
+                shouldRun = true
+                prefs[KEY_USAGE_TOTALS_SANITIZED_V1] = true
+                prefs.remove(KEY_SENT_WARNINGS)
+            }
+        }
+        return shouldRun
+    }
+
+    @androidx.annotation.VisibleForTesting
+    suspend fun resetUsageSanitizationFlagForTest() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(KEY_USAGE_TOTALS_SANITIZED_V1)
+        }
+    }
+
     suspend fun clearAllUserStatsPreferences() {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(KEY_SENT_WARNINGS)
@@ -205,6 +225,7 @@ class SettingsDataStore @Inject constructor(
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         private val KEY_FLOATING_SHORTCUT_ENABLED = booleanPreferencesKey("floating_shortcut_enabled")
         private val KEY_SENT_WARNINGS = stringSetPreferencesKey("sent_warnings")
+        private val KEY_USAGE_TOTALS_SANITIZED_V1 = booleanPreferencesKey("usage_totals_sanitized_v1")
         private const val KEY_IS_ONBOARDING_COMPLETE = "isOnboardingComplete"
     }
 }

@@ -12,13 +12,11 @@ data class ScrollDetectionResult(
 )
 
 /**
- * Debounces scroll events, enforces directional filtering, and retroactively counts the 1st event of a burst.
+ * Debounces scroll events, enforces directional filtering, and immediately counts each qualifying swipe once.
  */
 class ScrollBurstDetector {
 
     private var lastAcceptedElapsedMs: Long = -1L
-    private var pendingFirstInBurst: Boolean = false
-    private var inActiveBurst: Boolean = false
 
     fun onSample(
         sample: ScrollSample,
@@ -55,42 +53,15 @@ class ScrollBurstDetector {
             )
         }
 
-        val withinWindow = lastAcceptedElapsedMs >= 0L && (now - lastAcceptedElapsedMs) <= config.burstWindowMs
         lastAcceptedElapsedMs = now
-        val usedUnknown = direction == ScrollDirection.UNKNOWN
-
-        if (!withinWindow) {
-            pendingFirstInBurst = true
-            inActiveBurst = false
-            return ScrollDetectionResult(
-                direction = direction,
-                countedScrolls = 0,
-                usedUnknownDirection = usedUnknown,
-            )
-        }
-
-        return if (pendingFirstInBurst && !inActiveBurst) {
-            pendingFirstInBurst = false
-            inActiveBurst = true
-            // Retroactively count the 1st sample of the qualifying burst together with the 2nd.
-            ScrollDetectionResult(
-                direction = direction,
-                countedScrolls = config.minEventsInBurst.coerceAtLeast(2),
-                usedUnknownDirection = usedUnknown,
-            )
-        } else {
-            inActiveBurst = true
-            ScrollDetectionResult(
-                direction = direction,
-                countedScrolls = 1,
-                usedUnknownDirection = usedUnknown,
-            )
-        }
+        return ScrollDetectionResult(
+            direction = direction,
+            countedScrolls = 1,
+            usedUnknownDirection = direction == ScrollDirection.UNKNOWN,
+        )
     }
 
     fun reset() {
         lastAcceptedElapsedMs = -1L
-        pendingFirstInBurst = false
-        inActiveBurst = false
     }
 }

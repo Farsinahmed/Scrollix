@@ -1,13 +1,23 @@
 package com.scrollix.app
 
+import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
+import android.content.res.Resources
 import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.TextView
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.scrollix.app.notification.NotificationHelper
 import com.scrollix.app.overlay.EdgeHandleGestureAction
+import com.scrollix.app.overlay.FloatingShortcutController
 import com.scrollix.app.overlay.FloatingShortcutSnapper
+import com.scrollix.app.tracking.QuickUsageAppItem
+import com.scrollix.app.tracking.QuickUsageSnapshot
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingHost
 import com.scrollix.app.tracking.UsageBootstrapHintReader
@@ -25,6 +35,7 @@ import com.scrollix.core.domain.BootInfo
 import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.WallClock
 import com.scrollix.core.model.AppCatalog
+import com.scrollix.core.model.CountingMode
 import com.scrollix.core.model.ScrollSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -42,6 +53,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Mockito
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Instant
@@ -278,5 +290,111 @@ class FloatingShortcutTest {
         assertTrue(ig.usedMs >= 65_600L)
         assertEquals(2, ig.scrollCount)
         assertTrue(snap.totalUsedMsToday >= 65_600L)
+    }
+
+    @Test
+    fun `popupShowsNoAppsAddedWhenEmptyRendersAllAppsWithNonZeroHeightAndUpdatesLive`() {
+        val mockWm = Mockito.mock(WindowManager::class.java)
+        val mockRes = Mockito.mock(Resources::class.java)
+        Mockito.`when`(mockRes.displayMetrics).thenReturn(
+            DisplayMetrics().apply {
+                density = 2f
+                widthPixels = 1080
+                heightPixels = 1920
+            },
+        )
+        val mockService = Mockito.mock(AccessibilityService::class.java)
+        Mockito.`when`(mockService.getSystemService(Context.WINDOW_SERVICE)).thenReturn(mockWm)
+        Mockito.`when`(mockService.resources).thenReturn(mockRes)
+        Mockito.`when`(mockService.packageName).thenReturn(context.packageName)
+
+        fun collectTexts(v: View): List<String> {
+            val out = mutableListOf<String>()
+            if (v is TextView) out.add(v.text?.toString().orEmpty())
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    out.addAll(collectTexts(v.getChildAt(i)))
+                }
+            }
+            return out
+        }
+
+        var snapshotToPush = QuickUsageSnapshot(observeOnly = false, totalUsedMsToday = 0L, apps = emptyList())
+        val controller = FloatingShortcutController(
+            service = mockService,
+            onRequestSnapshot = { onReady -> onReady(snapshotToPush) },
+            uiContext = context,
+        )
+        controller.setState(enabled = true, suppressed = false)
+        controller.showPopup()
+
+        val attachedScrim = Mockito.mockingDetails(mockWm).invocations
+            .last { it.method.name == "addView" }
+            .getArgument<View>(0)
+
+        // Empty list must display "No apps added" and measure with non-zero height.
+        val rowsContainer = controller.popupRowsContainerForTest()!!
+        assertTrue(collectTexts(rowsContainer).any { it.contains("No apps added") })
+        attachedScrim.measure(
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+        )
+        attachedScrim.layout(0, 0, 1080, 1920)
+        assertTrue("Expected positive rows height when empty, got ${rowsContainer.height}", rowsContainer.height > 0)
+
+        // Update with one scroll-limited app and one time-only custom app.
+        snapshotToPush = QuickUsageSnapshot(
+            observeOnly = false,
+            totalUsedMsToday = 185_000L,
+            apps = listOf(
+                QuickUsageAppItem(
+                    packageName = AppCatalog.INSTAGRAM_PACKAGE,
+                    label = "Instagram",
+                    enabled = true,
+                    usedMs = 65_000L,
+                    timeLimitMin = 30,
+                    scrollCount = 12,
+                    scrollLimit = 150,
+                    countingMode = CountingMode.SCROLL_AND_TIME,
+                    isLocked = false,
+                    observeOnly = false,
+                ),
+                QuickUsageAppItem(
+                    packageName = "com.example.game",
+                    label = "Block Puzzle",
+                    enabled = true,
+                    usedMs = 120_000L,
+                    timeLimitMin = 45,
+                    scrollCount = 0,
+                    scrollLimit = 0,
+                    countingMode = CountingMode.TIME_ONLY,
+                    isLocked = false,
+                    observeOnly = false,
+                ),
+            ),
+        )
+        controller.updateSnapshot(snapshotToPush)
+        attachedScrim.measure(
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+        )
+        attachedScrim.layout(0, 0, 1080, 1920)
+        assertTrue("Expected positive rows height with apps, got ${rowsContainer.height}", rowsContainer.height > 0)
+
+        val texts = collectTexts(rowsContainer)
+        assertTrue(texts.any { it == "Instagram" })
+        assertTrue(texts.any { it.contains("1m 5s / 30m") && it.contains("12 / 150 scrolls") })
+        assertTrue(texts.any { it == "Block Puzzle" })
+        assertTrue(texts.any { it == "2m 0s / 45m" }) // scroll text omitted when scroll limit is off
+
+        // Live update while popup stays open refreshes values immediately.
+        controller.updateSnapshot(
+            snapshotToPush.copy(
+                apps = listOf(snapshotToPush.apps[0].copy(usedMs = 68_000L, scrollCount = 13), snapshotToPush.apps[1]),
+            ),
+        )
+        val liveTexts = collectTexts(rowsContainer)
+        assertTrue(liveTexts.any { it.contains("1m 8s / 30m") && it.contains("13 / 150 scrolls") })
+        controller.hideAll()
     }
 }

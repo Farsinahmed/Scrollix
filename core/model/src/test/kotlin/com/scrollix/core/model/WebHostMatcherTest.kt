@@ -1,7 +1,9 @@
 package com.scrollix.core.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WebHostMatcherTest {
@@ -16,6 +18,20 @@ class WebHostMatcherTest {
         assertEquals(AppCatalog.INSTAGRAM_PACKAGE, WebHostMatcher.matchTrackedAppForUrl("instagram.com/reels/xyz"))
         assertEquals(AppCatalog.INSTAGRAM_PACKAGE, WebHostMatcher.matchTrackedAppForUrl("https://www.instagram.com/"))
         assertEquals(AppCatalog.INSTAGRAM_PACKAGE, WebHostMatcher.matchTrackedAppForUrl("https://m.instagram.com/p/123"))
+    }
+
+    @Test
+    fun `shortFormWebUrlMatchesOnlyYoutubeShortsAndInstagramReels`() {
+        assertTrue(WebHostMatcher.isShortFormWebUrl("https://m.youtube.com/shorts/abc123"))
+        assertTrue(WebHostMatcher.isShortFormWebUrl("youtube.com/shorts"))
+        assertTrue(WebHostMatcher.isShortFormWebUrl("https://www.instagram.com/reels/xyz"))
+        assertTrue(WebHostMatcher.isShortFormWebUrl("instagram.com/reel/abc/"))
+
+        assertFalse(WebHostMatcher.isShortFormWebUrl("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertFalse(WebHostMatcher.isShortFormWebUrl("https://www.youtube.com/"))
+        assertFalse(WebHostMatcher.isShortFormWebUrl("https://www.instagram.com/"))
+        assertFalse(WebHostMatcher.isShortFormWebUrl("https://www.instagram.com/p/123"))
+        assertFalse(WebHostMatcher.isShortFormWebUrl("https://youtube.com.evil.org/shorts/123"))
     }
 
     @Test

@@ -67,6 +67,7 @@ object BaselineCalculator {
         installTimestampMs: Long,
         usages: List<DailyUsage>,
         zoneId: ZoneId,
+        packageNames: List<String> = AppCatalog.orderedApps.map { it.packageName },
     ): List<Baseline> {
         val start = baselineStartDate(installDateKey, installTimestampMs, zoneId)
         val endExclusive = baselineEndDate(installDateKey, installTimestampMs, zoneId)
@@ -74,12 +75,12 @@ object BaselineCalculator {
 
         val lastDayInclusive = DateKeyUtils.minusDays(endExclusive, 1)
         val windowUsages = usages.filter { it.date in start..lastDayInclusive }
-        return AppCatalog.orderedApps.map { app ->
-            val appRows = windowUsages.filter { it.packageName == app.packageName }
+        return packageNames.map { pkg ->
+            val appRows = windowUsages.filter { it.packageName == pkg }
             val totalMs = appRows.sumOf { EffectiveUsageCalculator.effectiveForegroundMs(it) }
             val totalScrolls = appRows.sumOf { it.scrollCount }
             Baseline(
-                packageName = app.packageName,
+                packageName = pkg,
                 avgDailyMs = totalMs / BASELINE_DAYS,
                 avgDailyScrolls = (totalScrolls / BASELINE_DAYS.toInt()),
                 finalizedOn = effectiveDate,
@@ -94,6 +95,7 @@ object BaselineCalculator {
         installTimestampMs: Long,
         usages: List<DailyUsage>,
         zoneId: ZoneId,
+        packageNames: List<String> = AppCatalog.orderedApps.map { it.packageName },
     ): List<Baseline> {
         val start = baselineStartDate(installDateKey, installTimestampMs, zoneId)
         val yesterday = DateKeyUtils.minusDays(effectiveDate, 1)
@@ -104,9 +106,9 @@ object BaselineCalculator {
         }
         val fullTrackedDays = fullDaysUsages.map { it.date }.distinct().size
         if (fullTrackedDays < MIN_FULL_DAYS_FOR_EARLY_FINALIZE) {
-            return AppCatalog.orderedApps.map { app ->
+            return packageNames.map { pkg ->
                 Baseline(
-                    packageName = app.packageName,
+                    packageName = pkg,
                     avgDailyMs = 0L,
                     avgDailyScrolls = 0,
                     finalizedOn = effectiveDate,
@@ -114,12 +116,12 @@ object BaselineCalculator {
                 )
             }
         }
-        return AppCatalog.orderedApps.map { app ->
-            val appRows = fullDaysUsages.filter { it.packageName == app.packageName }
+        return packageNames.map { pkg ->
+            val appRows = fullDaysUsages.filter { it.packageName == pkg }
             val totalMs = appRows.sumOf { EffectiveUsageCalculator.effectiveForegroundMs(it) }
             val totalScrolls = appRows.sumOf { it.scrollCount }
             Baseline(
-                packageName = app.packageName,
+                packageName = pkg,
                 avgDailyMs = totalMs / fullTrackedDays,
                 avgDailyScrolls = totalScrolls / fullTrackedDays,
                 finalizedOn = effectiveDate,

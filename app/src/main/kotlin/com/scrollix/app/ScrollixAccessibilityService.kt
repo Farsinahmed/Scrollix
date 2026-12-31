@@ -10,14 +10,17 @@ import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.scrollix.app.accessibility.BrowserUrlReader
+import com.scrollix.app.accessibility.ShortFormSurfaceDetector
 import com.scrollix.app.notification.NotificationHelper
 import com.scrollix.app.overlay.FloatingShortcutController
 import com.scrollix.app.overlay.FocusOverlayController
 import com.scrollix.app.overlay.MainActivityForegroundTracker
 import com.scrollix.app.service.TrackingForegroundService
+import com.scrollix.app.tracking.QuickUsageSnapshot
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingHost
 import com.scrollix.core.data.datastore.SettingsDataStore
+import com.scrollix.core.data.repository.UsageRepository
 import com.scrollix.core.model.ScrollSample
 import com.scrollix.core.model.WebBrowserCatalog
 import dagger.hilt.android.AndroidEntryPoint
@@ -44,14 +47,29 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     @Inject
     lateinit var settingsDataStore: SettingsDataStore
 
+    @Inject
+    lateinit var usageRepository: UsageRepository
+
     private var overlayController: FocusOverlayController? = null
     private var floatingShortcutController: FloatingShortcutController? = null
     private var serviceScope: CoroutineScope? = null
     private var latestShortcutEnabled: Boolean = false
     private var latestScreenInteractive: Boolean = true
 
+    @Volatile
     private var scrollEventsEnabledFlag: Boolean = true
+    @Volatile
     private var browserContentEventsEnabledFlag: Boolean = false
+    @Volatile
+    private var cachedSurfacePackage: String? = null
+    @Volatile
+    private var cachedSurfaceShortForm: Boolean = false
+    @Volatile
+    private var cachedSurfaceCheckedElapsedMs: Long = Long.MIN_VALUE
+    @Volatile
+    private var cachedWebShortFormBrowser: String? = null
+    @Volatile
+    private var cachedWebShortFormValue: Boolean = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -69,8 +87,15 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
             service = this,
             onRequestSnapshot = { onReady ->
                 scope.launch {
-                    val snap = runCatching { trackingEngine.getQuickUsageSnapshot() }.getOrNull()
-                    if (snap != null) onReady(snap)
+                    val snap = runCatching { trackingEngine.getQuickUsageSnapshot() }
+                        .getOrElse {
+                            QuickUsageSnapshot(
+                                observeOnly = false,
+                                totalUsedMsToday = 0L,
+                                apps = emptyList(),
+                            )
+                        }
+                    onReady(snap)
                 }
             },
         )
@@ -91,11 +116,29 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
         if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             if (trackingEngine.canDropScrollEventImmediately(pkg)) return
             val sample = extractScrollSample(pkg!!, event)
-            if (trackingEngine.needsBrowserProbeOnScroll(pkg)) {
-                val webPkg = BrowserUrlReader.resolveTrackedWebPackage(this, pkg)
-                trackingEngine.onBrowserUrlAndScrollSample(pkg, webPkg, sample)
+            if (WebBrowserCatalog.isBrowser(pkg)) {
+                if (trackingEngine.needsBrowserProbeOnScroll(pkg)) {
+                    val webMatch = BrowserUrlReader.resolveTrackedWebMatch(this, pkg)
+                    updateCachedWebShortForm(pkg, webMatch.isShortFormScrollSurface)
+                    trackingEngine.onBrowserUrlAndScrollSample(
+                        pkg,
+                        webMatch.trackedPackage,
+                        sample,
+                        webMatch.isShortFormScrollSurface,
+                    )
+                } else {
+                    val webShortForm = if (cachedWebShortFormBrowser == pkg) {
+                        cachedWebShortFormValue
+                    } else {
+                        val resolved = BrowserUrlReader.resolveTrackedWebMatch(this, pkg).isShortFormScrollSurface
+                        updateCachedWebShortForm(pkg, resolved)
+                        resolved
+                    }
+                    trackingEngine.onScrollSample(sample, isShortFormSurface = webShortForm)
+                }
             } else {
-                trackingEngine.onScrollSample(sample)
+                val isShortForm = resolveNativeShortFormSurfaceForScroll(pkg, sample.elapsedMs)
+                trackingEngine.onScrollSample(sample, isShortFormSurface = isShortForm)
             }
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (pkg.isNullOrBlank()) return
@@ -103,16 +146,32 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
                 return
             }
             val elapsedMs = event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
-            val resolvedWebPkg = if (WebBrowserCatalog.isBrowser(pkg)) {
-                BrowserUrlReader.resolveTrackedWebPackage(this, pkg)
+            val webMatch = if (WebBrowserCatalog.isBrowser(pkg)) {
+                BrowserUrlReader.resolveTrackedWebMatch(this, pkg)
             } else {
                 null
             }
-            trackingEngine.onWindowStateChanged(pkg, resolveActiveImePackage(), elapsedMs, resolvedWebPkg)
+            if (webMatch != null) {
+                updateCachedWebShortForm(pkg, webMatch.isShortFormScrollSurface)
+            } else {
+                clearCachedWebShortForm()
+            }
+            if (ShortFormSurfaceDetector.requiresShortFormFiltering(pkg)) {
+                updateNativeShortFormSurfaceCache(pkg, elapsedMs)
+            } else {
+                clearNativeShortFormSurfaceCache()
+            }
+            trackingEngine.onWindowStateChanged(pkg, resolveActiveImePackage(), elapsedMs, webMatch?.trackedPackage)
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             if (WebBrowserCatalog.isBrowser(pkg)) {
-                val resolvedWebPkg = BrowserUrlReader.resolveTrackedWebPackage(this, pkg)
-                trackingEngine.onBrowserUrlResolved(pkg!!, resolvedWebPkg)
+                val resolvedWebMatch = BrowserUrlReader.resolveTrackedWebMatch(this, pkg)
+                updateCachedWebShortForm(pkg!!, resolvedWebMatch.isShortFormScrollSurface)
+                trackingEngine.onBrowserUrlResolved(pkg, resolvedWebMatch.trackedPackage)
+            } else if (ShortFormSurfaceDetector.requiresShortFormFiltering(pkg)) {
+                val nowElapsed = event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+                if (cachedSurfacePackage != pkg || (nowElapsed - cachedSurfaceCheckedElapsedMs) >= SURFACE_CONTENT_THROTTLE_MS) {
+                    updateNativeShortFormSurfaceCache(pkg!!, nowElapsed)
+                }
             }
         }
     }
@@ -151,15 +210,46 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     override fun setScrollEvents(enabled: Boolean) {
         if (scrollEventsEnabledFlag != enabled) {
             scrollEventsEnabledFlag = enabled
-            updateServiceEventTypes()
+            runOnMain { updateServiceEventTypes() }
         }
     }
 
     override fun setBrowserContentEvents(enabled: Boolean) {
         if (browserContentEventsEnabledFlag != enabled) {
             browserContentEventsEnabledFlag = enabled
-            updateServiceEventTypes()
+            runOnMain { updateServiceEventTypes() }
         }
+    }
+
+    private fun resolveNativeShortFormSurfaceForScroll(pkg: String, elapsedMs: Long): Boolean {
+        if (!ShortFormSurfaceDetector.requiresShortFormFiltering(pkg)) return true
+        val stale = cachedSurfacePackage != pkg || (elapsedMs - cachedSurfaceCheckedElapsedMs) >= SURFACE_SCROLL_RECHECK_MS
+        if (stale) {
+            updateNativeShortFormSurfaceCache(pkg, elapsedMs)
+        }
+        return cachedSurfaceShortForm
+    }
+
+    private fun updateNativeShortFormSurfaceCache(pkg: String, elapsedMs: Long) {
+        cachedSurfaceShortForm = ShortFormSurfaceDetector.isInShortFormPlayer(this, pkg)
+        cachedSurfacePackage = pkg
+        cachedSurfaceCheckedElapsedMs = elapsedMs
+    }
+
+    private fun clearNativeShortFormSurfaceCache() {
+        cachedSurfacePackage = null
+        cachedSurfaceShortForm = false
+        cachedSurfaceCheckedElapsedMs = Long.MIN_VALUE
+    }
+
+    private fun updateCachedWebShortForm(browserPkg: String, isShortForm: Boolean) {
+        cachedWebShortFormBrowser = browserPkg
+        cachedWebShortFormValue = isShortForm
+    }
+
+    private fun clearCachedWebShortForm() {
+        cachedWebShortFormBrowser = null
+        cachedWebShortFormValue = false
     }
 
     private fun updateServiceEventTypes() {
@@ -209,6 +299,11 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
         }
         scope.launch {
             trackingEngine.liveState.collect {
+                floatingShortcutController?.refreshIfVisible()
+            }
+        }
+        scope.launch {
+            usageRepository.observeTrackedApps().collect {
                 floatingShortcutController?.refreshIfVisible()
             }
         }
@@ -265,6 +360,9 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     }
 
     companion object {
+        private const val SURFACE_CONTENT_THROTTLE_MS = 100L
+        private const val SURFACE_SCROLL_RECHECK_MS = 80L
+
         fun extractScrollSample(
             packageName: String,
             event: AccessibilityEvent,

@@ -1,6 +1,7 @@
 package com.scrollix.app.ui.dashboard
 
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -158,6 +159,79 @@ fun DashboardScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (state.healthState == TrackingHealthState.SERVICE_DISABLED) {
+                item {
+                    WarningBanner(
+                        title = "Accessibility service is off",
+                        body = "Scrollix cannot detect usage or block locked apps while Accessibility permission is turned off.",
+                        actionLabel = "Enable Accessibility",
+                        onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                    )
+                }
+            } else if (state.healthState == TrackingHealthState.SERVICE_NOT_RUNNING) {
+                item {
+                    WarningBanner(
+                        title = "Background service paused",
+                        body = "Android battery optimization may have stopped Scrollix. Set battery usage to Unrestricted.",
+                        actionLabel = "Battery Settings",
+                        onAction = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
+                    )
+                }
+            }
+
+            if (!state.deviceSecure) {
+                item {
+                    WarningBanner(
+                        title = "Phone screen lock is off",
+                        body = "Set a PIN, pattern, or password so unlocking extensions always requires your phone lock.",
+                        actionLabel = "Security Settings",
+                        onAction = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
+                    )
+                }
+            }
+
+            if (!state.notificationsAllowed) {
+                item {
+                    WarningBanner(
+                        title = "Notifications are turned off",
+                        body = "Allow notifications so usage warnings and break reminders can alert you.",
+                        actionLabel = "Notification Settings",
+                        onAction = {
+                            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                            } else {
+                                Intent(Settings.ACTION_SETTINGS)
+                            }
+                            context.startActivity(intent)
+                        },
+                    )
+                }
+            }
+
+            if (state.keepAliveUnavailable && state.healthState == TrackingHealthState.OK) {
+                item {
+                    WarningBanner(
+                        title = "Background keep-alive restricted",
+                        body = "Set battery optimization to Unrestricted so Scrollix stays running.",
+                        actionLabel = "Battery Settings",
+                        onAction = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
+                    )
+                }
+            }
+
+            if (!state.usageAccessGranted) {
+                item {
+                    WarningBanner(
+                        title = "Usage Access is off",
+                        body = "Re-enable Usage Access for higher time-tracking accuracy across app switches and restarts.",
+                        actionLabel = "Usage Access Settings",
+                        onAction = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
+                    )
+                }
+            }
+
             state.dualServiceDebugWarning?.let { warningText ->
                 item {
                     WarningBanner(
@@ -356,12 +430,14 @@ internal fun AppCard(
     card: AppDashboardCard,
     onUnlockClick: () -> Unit,
 ) {
+    val hasTimeLimit = card.timeLimitMin > 0
     val timeLimitMs = (card.timeLimitMin * 60_000L).coerceAtLeast(1L)
-    val timeProgress = (card.usedMs.toFloat() / timeLimitMs.toFloat()).coerceIn(0f, 1f)
-    val scrollProgress = if (card.countingMode == CountingMode.TIME_ONLY) {
-        0f
-    } else {
+    val timeProgress = if (hasTimeLimit) (card.usedMs.toFloat() / timeLimitMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val hasScrollLimit = card.countingMode != CountingMode.TIME_ONLY && card.scrollLimit > 0
+    val scrollProgress = if (hasScrollLimit) {
         (card.scrollCount.toFloat() / card.scrollLimit.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
     }
     val peakProgress = max(timeProgress, scrollProgress)
 
@@ -416,24 +492,30 @@ internal fun AppCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Time: ${formatMinutes(card.usedMs)} / ${card.timeLimitMin} min",
+                    text = if (hasTimeLimit) {
+                        "Time: ${formatMinutes(card.usedMs)} / ${card.timeLimitMin} min"
+                    } else {
+                        "Time: ${formatMinutes(card.usedMs)} (No limit)"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = ScrollixColors.InkDark,
                 )
-                LinearProgressIndicator(
-                    progress = { timeProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(50)),
-                    color = if (timeProgress >= 1f) ScrollixColors.AlertRed else ScrollixColors.EmeraldPrimary,
-                    trackColor = ScrollixColors.MintSoft,
-                )
+                if (hasTimeLimit) {
+                    LinearProgressIndicator(
+                        progress = { timeProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = if (timeProgress >= 1f) ScrollixColors.AlertRed else ScrollixColors.EmeraldPrimary,
+                        trackColor = ScrollixColors.MintSoft,
+                    )
+                }
             }
 
-            if (card.countingMode == CountingMode.TIME_ONLY) {
+            if (!hasScrollLimit) {
                 Text(
-                    text = "Scroll count: not available for this app",
+                    text = if (card.scrollLimit <= 0) "Scroll limit: off (time-only)" else "Scroll count: not available for this app",
                     style = MaterialTheme.typography.bodySmall,
                     color = ScrollixColors.InkMuted,
                 )

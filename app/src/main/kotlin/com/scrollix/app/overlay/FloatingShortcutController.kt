@@ -100,6 +100,8 @@ class FloatingShortcutController(
     private var snapAnimator: ValueAnimator? = null
 
     private var popupScrimView: FrameLayout? = null
+    private var popupCardView: LinearLayout? = null
+    private var popupScrollView: ScrollView? = null
     private var popupRowsContainer: LinearLayout? = null
     private var popupModePill: TextView? = null
 
@@ -113,6 +115,14 @@ class FloatingShortcutController(
 
     private var snapToRightEdge: Boolean = true
     private var savedYFraction: Float = 0.42f
+    private val popupTickRunnable = object : Runnable {
+        override fun run() {
+            if (popupScrimView != null && isEnabled && !suppressedByFocusOrScreen) {
+                refreshSnapshotAsync()
+                mainHandler.postDelayed(this, 1_000L)
+            }
+        }
+    }
 
     fun isHandleVisible(): Boolean = edgeHandleContainer != null
     fun isPopupVisible(): Boolean = popupScrimView != null
@@ -143,8 +153,11 @@ class FloatingShortcutController(
     }
 
     fun hidePopupOnly() {
+        mainHandler.removeCallbacks(popupTickRunnable)
         val scrim = popupScrimView
         popupScrimView = null
+        popupCardView = null
+        popupScrollView = null
         popupRowsContainer = null
         popupModePill = null
         if (scrim != null) {
@@ -156,10 +169,13 @@ class FloatingShortcutController(
     }
 
     fun hideAll() {
+        mainHandler.removeCallbacks(popupTickRunnable)
         snapAnimator?.cancel()
         snapAnimator = null
         val scrim = popupScrimView
         popupScrimView = null
+        popupCardView = null
+        popupScrollView = null
         popupRowsContainer = null
         popupModePill = null
         if (scrim != null) {
@@ -400,6 +416,8 @@ class FloatingShortcutController(
         if (handle != null) {
             runCatching { windowManager.removeViewImmediate(handle) }
         }
+        mainHandler.removeCallbacks(popupTickRunnable)
+        mainHandler.postDelayed(popupTickRunnable, 1_000L)
 
         val dm = uiContext.resources.displayMetrics
         val scrim = object : FrameLayout(uiContext) {
@@ -507,16 +525,25 @@ class FloatingShortcutController(
         }
         card.addView(divider)
 
-        val scrollContainer = ScrollView(uiContext).apply {
+        val maxListHeightPx = (dm.heightPixels * 0.56f).roundToInt().coerceAtLeast(dp(180))
+        val scrollContainer = object : ScrollView(uiContext) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val cappedSpec = View.MeasureSpec.makeMeasureSpec(maxListHeightPx, View.MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, cappedSpec)
+            }
+        }.apply {
+            isFillViewport = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                weight = 1f
-            }
+            )
         }
         val rowsLayout = LinearLayout(uiContext).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            )
         }
         scrollContainer.addView(rowsLayout)
         card.addView(scrollContainer)
@@ -587,6 +614,8 @@ class FloatingShortcutController(
             windowManager.addView(scrim, scrimParams)
             scrim.requestFocus()
             popupScrimView = scrim
+            popupCardView = card
+            popupScrollView = scrollContainer
             popupRowsContainer = rowsLayout
             popupModePill = modePill
             renderPopupContent(latestSnapshot)
@@ -598,13 +627,34 @@ class FloatingShortcutController(
         }
     }
 
+    internal fun popupRowsContainerForTest(): LinearLayout? = popupRowsContainer
+
     private fun renderPopupContent(snapshot: QuickUsageSnapshot) {
         val rows = popupRowsContainer ?: return
+        val savedScrollY = popupScrollView?.scrollY ?: 0
         popupModePill?.text = if (snapshot.observeOnly) "Baseline Observation" else "Focus Guard Active"
         rows.removeAllViews()
-        snapshot.apps.forEachIndexed { idx, item ->
-            rows.addView(buildAppRowView(item, addBottomMargin = idx < snapshot.apps.lastIndex))
+        if (snapshot.apps.isEmpty()) {
+            val emptyView = TextView(uiContext).apply {
+                text = "No apps added"
+                setTextColor(COLOR_INK_MUTED)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(24), dp(16), dp(24))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            rows.addView(emptyView)
+        } else {
+            snapshot.apps.forEachIndexed { idx, item ->
+                rows.addView(buildAppRowView(item, addBottomMargin = idx < snapshot.apps.lastIndex))
+            }
         }
+        popupScrollView?.post { popupScrollView?.scrollTo(0, savedScrollY) }
+        popupCardView?.requestLayout()
+        popupScrimView?.requestLayout()
     }
 
     private fun buildAppRowView(item: QuickUsageAppItem, addBottomMargin: Boolean): View {
@@ -629,8 +679,15 @@ class FloatingShortcutController(
             gravity = Gravity.CENTER_VERTICAL
         }
 
+        val appDrawable = if (com.scrollix.core.model.AppCatalog.isSupported(item.packageName)) {
+            AppBrandDrawable(item.packageName)
+        } else {
+            runCatching { uiContext.packageManager.getApplicationIcon(item.packageName) }.getOrNull()
+                ?: AppBrandDrawable(item.packageName)
+        }
         val iconView = ImageView(uiContext).apply {
-            setImageDrawable(AppBrandDrawable(item.packageName))
+            setImageDrawable(appDrawable)
+            scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
                 marginEnd = dp(10)
             }
@@ -669,13 +726,16 @@ class FloatingShortcutController(
         topRow.addView(badgeView)
         container.addView(topRow)
 
-        val scrollSummary = if (item.countingMode == CountingMode.TIME_ONLY) {
-            "Time-only"
+        val hasTimeLimit = item.timeLimitMin > 0
+        val hasScrollLimit = item.countingMode != CountingMode.TIME_ONLY && item.scrollLimit > 0
+        val timeText = if (hasTimeLimit) "${formatDetailedTime(item.usedMs)} / ${item.timeLimitMin}m" else "${formatDetailedTime(item.usedMs)} today"
+        val summaryText = if (hasScrollLimit) {
+            "$timeText  •  ${item.scrollCount} / ${item.scrollLimit} scrolls"
         } else {
-            "${item.scrollCount} / ${item.scrollLimit} scrolls"
+            timeText
         }
         val metricsView = TextView(uiContext).apply {
-            text = "${formatDetailedTime(item.usedMs)} / ${item.timeLimitMin}m  •  $scrollSummary"
+            text = summaryText
             setTextColor(COLOR_INK_MUTED)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             layoutParams = LinearLayout.LayoutParams(
@@ -688,9 +748,12 @@ class FloatingShortcutController(
         }
         container.addView(metricsView)
 
-        val timePct = ((item.usedMs.toFloat() / (item.timeLimitMin * 60_000L).coerceAtLeast(1L).toFloat()) * 100f)
-            .coerceIn(0f, 100f)
-        val scrollPct = if (item.countingMode == CountingMode.TIME_ONLY) {
+        val timePct = if (hasTimeLimit) {
+            ((item.usedMs.toFloat() / (item.timeLimitMin * 60_000L).coerceAtLeast(1L).toFloat()) * 100f).coerceIn(0f, 100f)
+        } else {
+            0f
+        }
+        val scrollPct = if (!hasScrollLimit) {
             0f
         } else {
             ((item.scrollCount.toFloat() / item.scrollLimit.coerceAtLeast(1).toFloat()) * 100f).coerceIn(0f, 100f)

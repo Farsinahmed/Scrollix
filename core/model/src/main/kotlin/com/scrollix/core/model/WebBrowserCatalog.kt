@@ -80,6 +80,37 @@ object WebHostMatcher {
         }
     }
 
+    /**
+     * Returns true only when [rawUrl] points to YouTube Shorts or Instagram Reels (not feeds/watch/comments).
+     */
+    fun isShortFormWebUrl(rawUrl: String?): Boolean {
+        val candidate = rawUrl?.trim()?.lowercase() ?: return false
+        if (candidate.isEmpty() || candidate.any { it.isWhitespace() }) return false
+        if (BLOCKED_SCHEMES.any { candidate.startsWith(it) }) return false
+
+        val withoutScheme = when {
+            candidate.startsWith("https://") -> candidate.removePrefix("https://")
+            candidate.startsWith("http://") -> candidate.removePrefix("http://")
+            candidate.contains("://") -> return false
+            else -> candidate
+        }
+        val pathStartIdx = withoutScheme.indexOf('/')
+        if (pathStartIdx < 0) return false
+        val authority = withoutScheme.substring(0, pathStartIdx).substringAfterLast('@')
+        val host = authority.substringBefore(':').trimEnd('.')
+        val path = withoutScheme.substring(pathStartIdx)
+            .substringBefore('?')
+            .substringBefore('#')
+
+        return when {
+            isDomainOrSubdomain(host, "youtube.com") ->
+                path == "/shorts" || path.startsWith("/shorts/")
+            isDomainOrSubdomain(host, "instagram.com") ->
+                path == "/reels" || path.startsWith("/reels/") || path == "/reel" || path.startsWith("/reel/")
+            else -> false
+        }
+    }
+
     private fun isDomainOrSubdomain(host: String, domain: String): Boolean =
         host == domain || host.endsWith(".$domain")
 }

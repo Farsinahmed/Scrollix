@@ -9,6 +9,7 @@ data class UnlockToken(
     val packageName: String,
     val createdElapsedMs: Long,
     val nonce: String,
+    val requestedExtensionMin: Int? = null,
 ) {
     val requestCode: Int
         get() = requestCodeForNonce(nonce)
@@ -28,12 +29,18 @@ class UnlockTokenManager(
     private var activeToken: UnlockToken? = null
     private var currentFlowState: UnlockFlowState? = null
     private var activePackage: String? = null
+    private var activeRequestedExtensionMin: Int? = null
 
-    fun createToken(packageName: String): UnlockToken {
+    fun createToken(
+        packageName: String,
+        requestedExtensionMin: Int? = null,
+    ): UnlockToken {
+        val validExt = requestedExtensionMin?.takeIf { it == 5 || it == 10 }
         val token = UnlockToken(
             packageName = packageName,
             createdElapsedMs = elapsedClock.nowMs(),
             nonce = nonceProvider(),
+            requestedExtensionMin = validExt,
         )
         activeToken = token
         return token
@@ -43,6 +50,7 @@ class UnlockTokenManager(
 
     fun consumeAndBeginAuth(
         nonce: String?,
+        isTrackedPackage: (String) -> Boolean = AppCatalog::isSupported,
         isPackageCurrentlyLocked: (String) -> Boolean,
     ): String? {
         val token = activeToken ?: return null
@@ -50,18 +58,20 @@ class UnlockTokenManager(
         activeToken = null
 
         if (nonce.isNullOrBlank() || nonce != token.nonce) return null
-        if (!AppCatalog.isSupported(token.packageName)) return null
+        if (!isTrackedPackage(token.packageName)) return null
         val ageMs = elapsedClock.nowMs() - token.createdElapsedMs
         if (ageMs < 0L || ageMs > TOKEN_TTL_MS) return null
         if (!isPackageCurrentlyLocked(token.packageName)) return null
 
         activePackage = token.packageName
+        activeRequestedExtensionMin = token.requestedExtensionMin
         currentFlowState = UnlockFlowState.AUTH_PENDING
         return token.packageName
     }
 
     fun flowState(): UnlockFlowState? = currentFlowState
     fun activeUnlockPackage(): String? = activePackage
+    fun activeExtensionMin(): Int? = activeRequestedExtensionMin
 
     fun onAuthSucceeded() {
         if (currentFlowState == UnlockFlowState.AUTH_PENDING || currentFlowState == UnlockFlowState.AUTH_FAILED) {
@@ -78,6 +88,7 @@ class UnlockTokenManager(
     fun onAuthCancelled() {
         currentFlowState = UnlockFlowState.AUTH_CANCELLED
         activePackage = null
+        activeRequestedExtensionMin = null
     }
 
     fun onAuthLockedOut() {
@@ -96,6 +107,7 @@ class UnlockTokenManager(
         activeToken = null
         currentFlowState = null
         activePackage = null
+        activeRequestedExtensionMin = null
     }
 
     companion object {

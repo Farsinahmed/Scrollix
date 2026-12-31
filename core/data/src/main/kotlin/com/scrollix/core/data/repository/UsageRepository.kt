@@ -35,14 +35,20 @@ class UsageRepository @Inject constructor(
     fun observeTrackedApps(): Flow<List<TrackedApp>> =
         trackedAppDao.observeAll().map { entities ->
             val priority = AppCatalog.orderedApps.associate { it.packageName to it.priority }
-            entities.map { it.toModel() }.sortedBy { priority[it.packageName] ?: Int.MAX_VALUE }
+            entities.map { it.toModel() }.sortedWith(
+                compareBy<TrackedApp> { priority[it.packageName] ?: Int.MAX_VALUE }
+                    .thenBy { it.label.lowercase() },
+            )
         }
 
     suspend fun getTrackedApps(): List<TrackedApp> {
         val priority = AppCatalog.orderedApps.associate { it.packageName to it.priority }
         return trackedAppDao.getAll()
             .map { it.toModel() }
-            .sortedBy { priority[it.packageName] ?: Int.MAX_VALUE }
+            .sortedWith(
+                compareBy<TrackedApp> { priority[it.packageName] ?: Int.MAX_VALUE }
+                    .thenBy { it.label.lowercase() },
+            )
     }
 
     suspend fun seedTrackedAppsIfNeeded() {
@@ -59,7 +65,26 @@ class UsageRepository @Inject constructor(
     }
 
     suspend fun updateLimits(packageName: String, timeLimitMin: Int, scrollLimit: Int) {
-        trackedAppDao.updateLimits(packageName, timeLimitMin.coerceAtLeast(1), scrollLimit.coerceAtLeast(1))
+        trackedAppDao.updateLimits(packageName, timeLimitMin.coerceAtLeast(0), scrollLimit.coerceAtLeast(0))
+    }
+
+    suspend fun addOrUpdateTrackedApp(app: TrackedApp) {
+        trackedAppDao.upsert(
+            TrackedAppEntity.fromModel(
+                app.copy(
+                    timeLimitMin = app.timeLimitMin.coerceAtLeast(0),
+                    scrollLimit = app.scrollLimit.coerceAtLeast(0),
+                ),
+            ),
+        )
+    }
+
+    suspend fun removeCustomApp(packageName: String) {
+        if (AppCatalog.isSupported(packageName)) return
+        database.withTransaction {
+            trackedAppDao.deleteByPackage(packageName)
+            database.lockStateDao().deleteByPackage(packageName)
+        }
     }
 
     suspend fun setAppEnabled(packageName: String, enabled: Boolean) {
@@ -119,21 +144,46 @@ class UsageRepository @Inject constructor(
 
     /**
      * Separate transaction touching only system_ms, a11y_ms_at_reconcile, and reconciled_at_elapsed.
+     * Clears stale system_ms for tracked packages that now report zero foreground time for [date].
      */
     suspend fun applySystemReconciliation(
         date: String,
         systemMsByPackage: Map<String, Long>,
         reconciledAtElapsed: Long,
+        clearAbsentPackages: Boolean = false,
+        trackedPackageNames: Collection<String> = AppCatalog.supportedPackages,
     ) {
         database.withTransaction {
             systemMsByPackage.forEach { (pkg, sysMs) ->
-                dailyUsageDao.applySystemReconciliation(
-                    date = date,
-                    packageName = pkg,
-                    systemMs = sysMs,
-                    reconciledAtElapsed = reconciledAtElapsed,
-                )
+                if (sysMs > 0L) {
+                    dailyUsageDao.applySystemReconciliation(
+                        date = date,
+                        packageName = pkg,
+                        systemMs = sysMs,
+                        reconciledAtElapsed = reconciledAtElapsed,
+                    )
+                } else if (clearAbsentPackages) {
+                    dailyUsageDao.clearSystemReconciliationForPackage(date, pkg)
+                }
             }
+            if (clearAbsentPackages) {
+                trackedPackageNames.forEach { pkg ->
+                    if ((systemMsByPackage[pkg] ?: 0L) <= 0L) {
+                        dailyUsageDao.clearSystemReconciliationForPackage(date, pkg)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Clears previously poisoned reconciler totals across stored rows and resets [todayDate] usage totals.
+     */
+    suspend fun clearWronglyStoredTotals(todayDate: String) {
+        database.withTransaction {
+            dailyUsageDao.clearAllSystemReconciliation()
+            dailyUsageDao.deleteByDate(todayDate)
+            database.lockedIntervalDao().deleteOpenIntervals()
         }
     }
 }

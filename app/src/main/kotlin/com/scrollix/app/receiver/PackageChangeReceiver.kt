@@ -15,20 +15,24 @@ class PackageChangeReceiver : BroadcastReceiver() {
     lateinit var trackingEngine: TrackingEngine
 
     override fun onReceive(context: Context?, intent: Intent?) {
-        handlePackageChangeIntent(intent) {
+        handlePackageChangeIntent(
+            intent = intent,
+            isTrackedPackage = { pkg -> trackingEngine.isPackageTracked(pkg) },
+        ) {
             trackingEngine.onLimitsOrSettingsChanged()
         }
     }
 
     internal fun handlePackageChangeIntent(
         intent: Intent?,
+        isTrackedPackage: (String) -> Boolean = AppCatalog::isSupported,
         onSupportedPackageChanged: () -> Unit,
     ) {
         if (intent == null) return
         val action = intent.action ?: return
         if (action != Intent.ACTION_PACKAGE_REMOVED && action != Intent.ACTION_PACKAGE_FULLY_REMOVED) return
         val pkg = intent.data?.schemeSpecificPart ?: return
-        if (AppCatalog.isSupported(pkg)) {
+        if (isTrackedPackage(pkg)) {
             onSupportedPackageChanged()
         }
     }

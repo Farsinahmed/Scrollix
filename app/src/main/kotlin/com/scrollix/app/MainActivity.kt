@@ -86,6 +86,7 @@ class MainActivity : FragmentActivity() {
         dataExportManager.cleanupTempExports()
         workScheduler.scheduleAll(this)
         lifecycleScope.launch {
+            runCatching { trackingEngine.sanitizeStoredUsageTotalsIfNeeded() }
             runCatching { maintenanceRepository.runMaintenance() }
         }
         pendingUnlockNonce = intent?.getStringExtra(FocusOverlayController.EXTRA_UNLOCK_NONCE)

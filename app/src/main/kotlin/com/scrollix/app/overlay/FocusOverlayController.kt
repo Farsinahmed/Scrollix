@@ -5,11 +5,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
@@ -18,8 +21,11 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.scrollix.app.MainActivity
@@ -72,6 +78,7 @@ class FocusOverlayController(
         primaryMessage = DEFAULT_SUBTITLE
 
         requestTransientMediaFocusAndPause()
+        service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         attachOverlayView(packageName)
     }
 
@@ -104,13 +111,16 @@ class FocusOverlayController(
         val lockedPkg = activeLockedPackage ?: return
         if (overlayView == null) return
 
+        if (packageName == service.packageName && MainActivityForegroundTracker.isMainActivityForeground) {
+            hide()
+            return
+        }
         if (isNeutral || packageName == lockedPkg) {
             cancelWatchdog()
             return
         }
-
-        // Another regular app came to foreground: remove immediately and arm 5s fallback watchdog.
-        hide()
+        // Keep the full-screen lock screen visible over Home after GLOBAL_ACTION_HOME until
+        // the user taps Close, Back, or an Extend option.
     }
 
     fun armFiveSecondWatchdogIfForeignForeground(packageName: String, isNeutral: Boolean) {
@@ -131,6 +141,7 @@ class FocusOverlayController(
     }
 
     internal fun onUnlockButtonClicked(
+        requestedExtensionMin: Int? = null,
         isAppResumedProvider: () -> Boolean = {
             ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         },
@@ -140,7 +151,7 @@ class FocusOverlayController(
         cancelActivePendingIntentAndNotification()
         cancelResumeCheck()
 
-        val token = trackingEngine.unlockTokenManager.createToken(pkg)
+        val token = trackingEngine.unlockTokenManager.createToken(pkg, requestedExtensionMin)
         activeTokenNonce = token.nonce
         val pendingIntent = buildUnlockPendingIntent(token)
         activePendingIntent = pendingIntent
@@ -193,7 +204,7 @@ class FocusOverlayController(
         packageName: String,
         pendingIntent: PendingIntent,
     ) {
-        val appLabel = AppCatalog.findByPackage(packageName)?.displayName ?: packageName
+        val appLabel = trackingEngine.resolveAppLabel(packageName)
         when (decision) {
             is UnlockLaunchDecision.FallbackNotification -> {
                 notificationHelper.postUnlockFallbackNotification(appLabel, pendingIntent)
@@ -231,45 +242,88 @@ class FocusOverlayController(
 
     private fun attachOverlayView(packageName: String) {
         val params = buildOverlayLayoutParams()
-        val appLabel = AppCatalog.findByPackage(packageName)?.displayName ?: packageName
+        val appLabel = trackingEngine.resolveAppLabel(packageName)
         val minTouchPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
             48f,
             uiContext.resources.displayMetrics,
         ).toInt()
+        val padPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            24f,
+            uiContext.resources.displayMetrics,
+        ).toInt()
 
-        val container = LinearLayout(uiContext).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#F5141821"))
-                cornerRadius = TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP,
-                    20f,
-                    uiContext.resources.displayMetrics,
-                )
-                setStroke(
-                    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1f, uiContext.resources.displayMetrics).toInt(),
-                    Color.parseColor("#44FFFFFF"),
-                )
+        val closeToHome: () -> Unit = {
+            hide()
+            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        }
+
+        val container = object : LinearLayout(uiContext) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    closeToHome()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
             }
-            val padPx = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP,
-                20f,
-                uiContext.resources.displayMetrics,
-            ).toInt()
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#FF2A2E35"))
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
             setPadding(padPx, padPx, padPx, padPx)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val backCallback = OnBackInvokedCallback { closeToHome() }
+            container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        backCallback,
+                    )
+                    v.requestFocus()
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    v.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(backCallback)
+                }
+            })
         }
 
         val maxCardWidthPx = minOf(
             TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 320f, uiContext.resources.displayMetrics).toInt(),
             (uiContext.resources.displayMetrics.widthPixels * 0.88f).toInt(),
         )
+        val iconSizePx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            72f,
+            uiContext.resources.displayMetrics,
+        ).toInt()
+
+        val logoDrawable = runCatching { uiContext.packageManager.getApplicationIcon(packageName) }.getOrNull()
+            ?: AppBrandDrawable(packageName)
+        val grayscaleFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+        val logoView = ImageView(uiContext).apply {
+            setImageDrawable(logoDrawable)
+            colorFilter = grayscaleFilter
+            alpha = 0.85f
+            layoutParams = LinearLayout.LayoutParams(iconSizePx, iconSizePx).apply {
+                bottomMargin = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    16f,
+                    uiContext.resources.displayMetrics,
+                ).toInt()
+            }
+        }
 
         val titleView = TextView(uiContext).apply {
-            text = "$appLabel limit reached"
+            text = "$appLabel is locked"
             setTextColor(Color.WHITE)
-            textSize = 18f
+            textSize = 20f
             gravity = Gravity.CENTER
             width = maxCardWidthPx
         }
@@ -277,71 +331,93 @@ class FocusOverlayController(
         val subtitleView = TextView(uiContext).apply {
             text = primaryMessage
             setTextColor(Color.parseColor("#FFD2D6DF"))
-            textSize = 13f
+            textSize = 14f
             gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 6)
+            setPadding(0, 12, 0, 8)
+            width = maxCardWidthPx
         }
         statusMessageView = subtitleView
 
         val hintView = TextView(uiContext).apply {
-            text = UnlockLaunchDecision.IN_APP_HINT_TEXT
+            text = "Choose an extension (requires your phone PIN, pattern, or password):"
             setTextColor(Color.parseColor("#FF9BA3B4"))
             textSize = 12f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 20)
+            setPadding(0, 4, 0, 20)
+            width = maxCardWidthPx
         }
 
-        val buttonRow = LinearLayout(uiContext).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-
+        val cornerRadiusPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            14f,
+            uiContext.resources.displayMetrics,
+        )
         val btnGapPx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
-            12f,
+            10f,
             uiContext.resources.displayMetrics,
         ).toInt()
 
+        val extend5Btn = Button(uiContext).apply {
+            text = "Extend 5 minutes"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF00A86B"))
+                cornerRadius = cornerRadiusPx
+            }
+            minimumHeight = minTouchPx
+            layoutParams = LinearLayout.LayoutParams(maxCardWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = btnGapPx
+            }
+            setOnClickListener { onUnlockButtonClicked(requestedExtensionMin = 5) }
+        }
+
+        val extend10Btn = Button(uiContext).apply {
+            text = "Extend 10 minutes"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#FF3B424D"))
+                cornerRadius = cornerRadiusPx
+                setStroke(1, Color.parseColor("#FF6B7280"))
+            }
+            minimumHeight = minTouchPx
+            layoutParams = LinearLayout.LayoutParams(maxCardWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = btnGapPx
+            }
+            setOnClickListener { onUnlockButtonClicked(requestedExtensionMin = 10) }
+        }
+
         val closeBtn = Button(uiContext).apply {
             text = "Close"
-            contentDescription = "Close $appLabel and return to home screen"
+            contentDescription = "Close $appLabel lock screen and stay on Home"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#FFD2D6DF"))
+            background = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                cornerRadius = cornerRadiusPx
+            }
             minimumHeight = minTouchPx
-            minimumWidth = minTouchPx
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                marginEnd = btnGapPx
-            }
-            setOnClickListener {
-                hide()
-                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-            }
+            layoutParams = LinearLayout.LayoutParams(maxCardWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT)
+            setOnClickListener { closeToHome() }
         }
 
-        val unlockBtn = Button(uiContext).apply {
-            text = "Unlock"
-            contentDescription = "Unlock $appLabel and open Scrollix"
-            minimumHeight = minTouchPx
-            minimumWidth = minTouchPx
-            setOnClickListener { onUnlockButtonClicked() }
-        }
-
-        buttonRow.addView(closeBtn)
-        buttonRow.addView(unlockBtn)
-
+        container.addView(logoView)
         container.addView(titleView)
         container.addView(subtitleView)
         container.addView(hintView)
-        container.addView(buttonRow)
+        container.addView(extend5Btn)
+        container.addView(extend10Btn)
+        container.addView(closeBtn)
 
         runCatching {
             windowManager.addView(container, params)
+            container.requestFocus()
             overlayView = container
             currentLayoutParams = params
         }.onFailure {
-            hide()
-            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            closeToHome()
         }
     }
 
@@ -380,22 +456,22 @@ class FocusOverlayController(
 
     companion object {
         const val WATCHDOG_TIMEOUT_MS = 5_000L
-        const val DEFAULT_SUBTITLE = "Daily limit reached. Take a mindful pause."
+        const val DEFAULT_SUBTITLE = "Daily limit reached. Locked until local midnight."
         const val EXTRA_UNLOCK_NONCE = "extra_unlock_nonce"
         const val EXTRA_UNLOCK_PACKAGE = "extra_unlock_package"
 
         fun buildOverlayLayoutParams(): WindowManager.LayoutParams =
             WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-                    WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.CENTER
-                dimAmount = 0.45f
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             }
     }
 }

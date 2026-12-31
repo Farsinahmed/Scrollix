@@ -41,6 +41,9 @@ interface TrackedAppDao {
     @Query("UPDATE tracked_app SET enabled = :enabled WHERE package_name = :packageName")
     suspend fun setEnabled(packageName: String, enabled: Boolean)
 
+    @Query("DELETE FROM tracked_app WHERE package_name = :packageName")
+    suspend fun deleteByPackage(packageName: String)
+
     @Query("DELETE FROM tracked_app")
     suspend fun deleteAll()
 }
@@ -135,6 +138,30 @@ interface DailyUsageDao {
         updateSystemColumns(date, packageName, systemMs, snapshot, reconciledAtElapsed)
     }
 
+    @Query(
+        """
+        UPDATE daily_usage
+        SET system_ms = NULL,
+            a11y_ms_at_reconcile = NULL,
+            reconciled_at_elapsed = NULL
+        WHERE date = :date AND package_name = :packageName
+        """,
+    )
+    suspend fun clearSystemReconciliationForPackage(date: String, packageName: String)
+
+    @Query(
+        """
+        UPDATE daily_usage
+        SET system_ms = NULL,
+            a11y_ms_at_reconcile = NULL,
+            reconciled_at_elapsed = NULL
+        """,
+    )
+    suspend fun clearAllSystemReconciliation()
+
+    @Query("DELETE FROM daily_usage WHERE date = :date")
+    suspend fun deleteByDate(date: String): Int
+
     @Query("DELETE FROM daily_usage WHERE date <= :cutoffDate")
     suspend fun deleteOlderOrEqual(cutoffDate: String): Int
 
@@ -206,6 +233,9 @@ interface LockedIntervalDao {
 
     @Query("UPDATE locked_interval SET end_ts = :endTs WHERE id = :id")
     suspend fun closeInterval(id: Long, endTs: Long)
+
+    @Query("DELETE FROM locked_interval WHERE end_ts = 0")
+    suspend fun deleteOpenIntervals(): Int
 
     @Query("DELETE FROM locked_interval WHERE date <= :cutoffDate")
     suspend fun deleteOlderOrEqual(cutoffDate: String): Int

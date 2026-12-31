@@ -1,6 +1,8 @@
 package com.scrollix.app
 
+import android.app.KeyguardManager
 import android.content.Context
+import android.os.PowerManager
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.scrollix.app.tracking.TrackingEngine
@@ -10,14 +12,18 @@ import com.scrollix.core.data.datastore.SettingsDataStore
 import com.scrollix.core.data.repository.BaselineRepository
 import com.scrollix.core.data.repository.LockRepository
 import com.scrollix.core.data.repository.MaintenanceRepository
+import com.scrollix.core.data.repository.PendingFlushUsage
 import com.scrollix.core.data.repository.ReportRepository
 import com.scrollix.core.data.repository.UsageRepository
 import com.scrollix.core.database.ScrollixDatabase
 import com.scrollix.core.domain.BootInfo
+import com.scrollix.core.domain.EffectiveUsageCalculator
 import com.scrollix.core.domain.ElapsedClock
 import com.scrollix.core.domain.WallClock
 import com.scrollix.core.model.AppCatalog
+import com.scrollix.core.model.FlushCheckpoint
 import com.scrollix.core.model.ScrollSample
+import com.scrollix.core.model.TrackedApp
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -28,6 +34,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.time.Instant
 import java.time.ZoneId
@@ -227,5 +234,211 @@ class TrackingEngineTest {
             )
         }
         assertTrue(AppCatalog.YOUTUBE_PACKAGE in engine.liveState.value.lockedPackages)
+    }
+
+    @Test
+    fun `deviceLockStopsActiveSessionAndLogsSessionDuration`() = runTest {
+        val host = FakeHost()
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        Shadows.shadowOf(pm).setIsInteractive(true)
+        Shadows.shadowOf(km).setKeyguardLocked(false)
+
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        engine.onWindowStateChangedSuspend(AppCatalog.YOUTUBE_PACKAGE, null, elapsed.ms)
+        wall.instant = wall.instant.plusSeconds(12)
+        elapsed.ms += 12_000L
+
+        // Phone locks on keyguard while YouTube was active -> next event must stop session immediately.
+        Shadows.shadowOf(km).setKeyguardLocked(true)
+        engine.onScrollSampleSuspend(ScrollSample(AppCatalog.YOUTUBE_PACKAGE, elapsed.ms, 0, 120))
+
+        // Further window events while locked must be ignored (no time added).
+        wall.instant = wall.instant.plusSeconds(300)
+        elapsed.ms += 300_000L
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+
+        val logs = engine.getRecentSessionLogs()
+        assertEquals(1, logs.size)
+        assertEquals(AppCatalog.YOUTUBE_PACKAGE, logs[0].packageName)
+        assertEquals(12_000L, logs[0].durationMs)
+
+        val usages = usageRepo.getUsageForDate("2026-12-10").associateBy { it.packageName }
+        assertEquals(12_000L, EffectiveUsageCalculator.effectiveForegroundMs(usages[AppCatalog.YOUTUBE_PACKAGE]))
+        assertEquals(0L, EffectiveUsageCalculator.effectiveForegroundMs(usages[AppCatalog.INSTAGRAM_PACKAGE]))
+    }
+
+    @Test
+    fun `oneTimeSanitizationClearsPoisonedTotalsOnceWithoutWipingSubsequentUsage`() = runTest {
+        settings.resetUsageSanitizationFlagForTest()
+        val cp = FlushCheckpoint(
+            lastSeenWallMs = wall.nowMs(),
+            lastSeenElapsedMs = elapsed.ms,
+            lastSeenDate = "2026-12-10",
+            lastSeenBootCount = 1,
+            heartbeatElapsedMs = elapsed.ms,
+        )
+        usageRepo.flushAtomic(
+            listOf(PendingFlushUsage("2026-12-10", AppCatalog.YOUTUBE_PACKAGE, 0L, 0)),
+            emptyList(),
+            cp,
+        )
+        usageRepo.applySystemReconciliation(
+            "2026-12-10",
+            mapOf(AppCatalog.YOUTUBE_PACKAGE to 7_200_000L),
+            reconciledAtElapsed = elapsed.ms,
+        )
+        assertEquals(
+            7_200_000L,
+            EffectiveUsageCalculator.effectiveForegroundMs(
+                usageRepo.getUsageForDate("2026-12-10").first { it.packageName == AppCatalog.YOUTUBE_PACKAGE },
+            ),
+        )
+
+        // First sanitization wipes the poisoned totals.
+        engine.sanitizeStoredUsageTotalsIfNeeded()
+        assertTrue(usageRepo.getUsageForDate("2026-12-10").isEmpty())
+
+        // New genuine usage recorded afterwards must survive a second call.
+        usageRepo.flushAtomic(
+            listOf(PendingFlushUsage("2026-12-10", AppCatalog.YOUTUBE_PACKAGE, 5_000L, 1)),
+            emptyList(),
+            cp,
+        )
+        engine.sanitizeStoredUsageTotalsIfNeeded()
+        val after = usageRepo.getUsageForDate("2026-12-10").firstOrNull { it.packageName == AppCatalog.YOUTUBE_PACKAGE }
+        assertNotNull(after)
+        assertEquals(5_000L, EffectiveUsageCalculator.effectiveForegroundMs(after))
+    }
+
+    @Test
+    fun `firstReelSwipePersistsImmediatelyToStoredDatabaseAndNonShortFormScrollIsIgnored`() = runTest {
+        val host = FakeHost()
+        settings.setSkipObserveBaseline(true)
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.INSTAGRAM_PACKAGE, timeLimitMin = 60, scrollLimit = 2)
+
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+
+        // Feed / comment scroll inside Instagram must NOT increment scroll count.
+        elapsed.ms += 500L
+        engine.onScrollSampleSuspend(
+            ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, 0, 120),
+            isShortFormSurface = false,
+        )
+        assertEquals(0, usageRepo.getUsageForDate("2026-12-10").firstOrNull { it.packageName == AppCatalog.INSTAGRAM_PACKAGE }?.scrollCount ?: 0)
+
+        // First Reels swipe increments stored Room count IMMEDIATELY to 1 (no 10s flush or 2nd swipe wait).
+        elapsed.ms += 6_000L
+        engine.onScrollSampleSuspend(
+            ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, 0, 120),
+            isShortFormSurface = true,
+        )
+        val afterFirst = usageRepo.getUsageForDate("2026-12-10").firstOrNull { it.packageName == AppCatalog.INSTAGRAM_PACKAGE }
+        assertNotNull(afterFirst)
+        assertEquals(1, afterFirst!!.scrollCount)
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE !in host.shownOverlays)
+
+        // Second Reels swipe hits limit=2 and blocks IMMEDIATELY mid-session.
+        elapsed.ms += 1_000L
+        engine.onScrollSampleSuspend(
+            ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, 0, 120),
+            isShortFormSurface = true,
+        )
+        val afterSecond = usageRepo.getUsageForDate("2026-12-10").firstOrNull { it.packageName == AppCatalog.INSTAGRAM_PACKAGE }
+        assertEquals(2, afterSecond!!.scrollCount)
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in host.shownOverlays)
+    }
+
+    @Test
+    fun `customAddedAppsEnforceTimeOnlyAndScrollOnlyLimitsAndUnlockTokens`() = runTest {
+        val host = FakeHost()
+        settings.setSkipObserveBaseline(true)
+        usageRepo.seedTrackedAppsIfNeeded()
+
+        val gamePkg = "com.example.game"
+        val feedPkg = "com.example.reader"
+        usageRepo.addOrUpdateTrackedApp(TrackedApp(gamePkg, "Pixel Quest", timeLimitMin = 1, scrollLimit = 0, enabled = true))
+        usageRepo.addOrUpdateTrackedApp(TrackedApp(feedPkg, "Daily Feed", timeLimitMin = 0, scrollLimit = 2, enabled = true))
+
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        assertTrue(engine.isPackageTracked(gamePkg))
+        assertTrue(engine.isPackageTracked(feedPkg))
+
+        // Scroll-only custom app counts general vertical swipes and locks at limit 2 even with timeLimitMin = 0.
+        engine.onWindowStateChangedSuspend(feedPkg, null, elapsed.ms)
+        elapsed.ms += 600L
+        engine.onScrollSampleSuspend(ScrollSample(feedPkg, elapsed.ms, 0, 120), isShortFormSurface = true)
+        elapsed.ms += 600L
+        engine.onScrollSampleSuspend(ScrollSample(feedPkg, elapsed.ms, 0, 120), isShortFormSurface = true)
+        assertTrue(feedPkg in host.shownOverlays)
+        assertTrue(feedPkg in engine.liveState.value.lockedPackages)
+
+        // UnlockTokenManager accepts dynamically added locked apps.
+        val token = engine.unlockTokenManager.createToken(feedPkg)
+        assertEquals(
+            feedPkg,
+            engine.unlockTokenManager.consumeAndBeginAuth(
+                nonce = token.nonce,
+                isTrackedPackage = { engine.isPackageTracked(it) },
+                isPackageCurrentlyLocked = { it in engine.liveState.value.lockedPackages },
+            ),
+        )
+
+        // Time-only custom game tracks time and locks after 1 minute without scroll restriction.
+        engine.onWindowStateChangedSuspend(gamePkg, null, elapsed.ms)
+        elapsed.ms += 61_000L
+        engine.flushNow()
+        assertTrue(gamePkg in host.shownOverlays)
+        assertTrue(gamePkg in engine.liveState.value.lockedPackages)
+    }
+
+    @Test
+    fun `scrollLimitLockAllowsScrollingDuring5MinExtensionAndRelocksWhenExpired`() = runTest {
+        val host = FakeHost()
+        settings.setSkipObserveBaseline(true)
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.INSTAGRAM_PACKAGE, timeLimitMin = 60, scrollLimit = 2)
+
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+
+        elapsed.ms += 500L
+        engine.onScrollSampleSuspend(ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, 0, 120))
+        elapsed.ms += 500L
+        engine.onScrollSampleSuspend(ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, 0, 120))
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in host.shownOverlays)
+
+        // Extend 5 minutes
+        val extUntil = elapsed.ms + 5 * 60_000L
+        lockRepo.recordUnlockAndReason(
+            packageName = AppCatalog.INSTAGRAM_PACKAGE,
+            unlockedUntilElapsed = extUntil,
+            bootCount = boot.count,
+            reason = com.scrollix.core.model.UnlockReasonType.OTHER,
+            note = "Extended 5m",
+            dateKey = "2026-12-10",
+            wallTs = wall.nowMs(),
+            zoneId = wall.zone(),
+        )
+        engine.onLimitsOrSettingsChanged()
+        engine.flushNow()
+        assertFalse(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+
+        // Scrolling is allowed during the 5-minute extension window
+        elapsed.ms += 60_000L
+        wall.instant = wall.instant.plusSeconds(60)
+        engine.onScrollSampleSuspend(ScrollSample(AppCatalog.INSTAGRAM_PACKAGE, elapsed.ms, 0, 120))
+        assertFalse(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+
+        // Once the 5-minute extension ends, app re-locks and shows overlay again
+        host.shownOverlays.clear()
+        elapsed.ms = extUntil + 1_000L
+        wall.instant = wall.instant.plusSeconds(241)
+        engine.flushNow()
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in host.shownOverlays)
     }
 }

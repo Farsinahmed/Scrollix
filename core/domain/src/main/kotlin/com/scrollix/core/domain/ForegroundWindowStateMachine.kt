@@ -25,8 +25,18 @@ class ForegroundWindowStateMachine {
         val browserContentEventsEnabled: Boolean = false,
     )
 
+    @Volatile
+    private var trackedPackages: Set<String> = AppCatalog.supportedPackages
+
     var state: State = State.Unknown
         private set
+
+    fun updateTrackedPackages(packages: Set<String>) {
+        trackedPackages = packages.ifEmpty { AppCatalog.supportedPackages }
+    }
+
+    private fun isTracked(packageName: String?): Boolean =
+        packageName != null && packageName in trackedPackages
 
     var activeBrowserPackage: String? = null
         private set
@@ -107,12 +117,12 @@ class ForegroundWindowStateMachine {
         }
 
         val effectiveSupported = when {
-            AppCatalog.isSupported(packageName) -> {
+            isTracked(packageName) -> {
                 activeBrowserPackage = null
                 activeWebSourceBrowser = null
                 packageName
             }
-            isBrowser && resolvedWebTargetPackage != null && AppCatalog.isSupported(resolvedWebTargetPackage) -> {
+            isBrowser && resolvedWebTargetPackage != null && isTracked(resolvedWebTargetPackage) -> {
                 activeWebSourceBrowser = packageName
                 resolvedWebTargetPackage
             }
@@ -120,7 +130,7 @@ class ForegroundWindowStateMachine {
         }
 
         if (effectiveSupported != null) {
-            val prevSupported = (current as? State.Known)?.packageName?.takeIf { AppCatalog.isSupported(it) }
+            val prevSupported = (current as? State.Known)?.packageName?.takeIf { isTracked(it) }
             val ended = if (prevSupported != null && prevSupported != effectiveSupported) prevSupported else null
             state = State.Known(effectiveSupported)
             clearPendingExit()
@@ -152,7 +162,7 @@ class ForegroundWindowStateMachine {
                 )
             }
             is State.Known -> {
-                if (AppCatalog.isSupported(current.packageName)) {
+                if (isTracked(current.packageName)) {
                     // Delay ending session by 600 ms so short-lived popups do not break tracking.
                     pendingExitPackage = packageName
                     pendingExitDeadlineElapsed = nowElapsed + EXIT_CONFIRMATION_DELAY_MS
@@ -184,7 +194,7 @@ class ForegroundWindowStateMachine {
         if (!WebBrowserCatalog.isBrowser(browserPackage)) return currentSnapshot()
         activeBrowserPackage = browserPackage
 
-        val validTarget = targetSupportedPackage?.takeIf { AppCatalog.isSupported(it) }
+        val validTarget = targetSupportedPackage?.takeIf { isTracked(it) }
         val prevSupported = currentSupportedPackage()
         if (validTarget == null) {
             if (activeWebSourceBrowser != browserPackage || prevSupported == null) {
@@ -258,7 +268,7 @@ class ForegroundWindowStateMachine {
         return if (current == State.Unknown) {
             state = State.Known(attributed)
             clearPendingExit()
-            val supported = AppCatalog.isSupported(attributed)
+            val supported = isTracked(attributed)
             TransitionResult(
                 state = state,
                 scrollEventsEnabled = supported,
@@ -269,14 +279,14 @@ class ForegroundWindowStateMachine {
             )
         } else {
             val active = (current as State.Known).packageName
-            val match = AppCatalog.isSupported(attributed) && active == attributed
+            val match = isTracked(attributed) && active == attributed
             if (match) {
                 clearPendingExit()
             }
             TransitionResult(
                 state = state,
-                scrollEventsEnabled = AppCatalog.isSupported(active),
-                activeSupportedPackage = active.takeIf { AppCatalog.isSupported(it) },
+                scrollEventsEnabled = isTracked(active),
+                activeSupportedPackage = active.takeIf { isTracked(it) },
                 countThisScroll = match,
                 browserContentEventsEnabled = activeBrowserPackage != null,
             )
@@ -301,7 +311,7 @@ class ForegroundWindowStateMachine {
     fun hasPendingExit(): Boolean = pendingExitPackage != null
 
     fun currentSupportedPackage(): String? =
-        (state as? State.Known)?.packageName?.takeIf { AppCatalog.isSupported(it) }
+        (state as? State.Known)?.packageName?.takeIf { isTracked(it) }
 
     private fun clearPendingExit() {
         pendingExitPackage = null

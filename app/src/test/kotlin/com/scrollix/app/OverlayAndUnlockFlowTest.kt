@@ -102,29 +102,33 @@ class OverlayAndUnlockFlowTest {
     }
 
     @Test
-    fun `overlayLayoutParamsNeverIncludeNotTouchableAndUseCompactPopupCard`() {
+    fun `overlayLayoutParamsUseFullScreenOpaqueLockWindowThatInterceptsBack`() {
         val params = FocusOverlayController.buildOverlayLayoutParams()
         assertEquals(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, params.type)
-        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, params.width)
-        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, params.height)
+        assertEquals(WindowManager.LayoutParams.MATCH_PARENT, params.width)
+        assertEquals(WindowManager.LayoutParams.MATCH_PARENT, params.height)
         assertEquals(android.view.Gravity.CENTER, params.gravity)
         assertEquals(PixelFormat.TRANSLUCENT, params.format)
         assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-        assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
-        assertTrue((params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0)
+        assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        assertTrue((params.flags and WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN) != 0)
         assertTrue((params.flags and WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED) != 0)
-        assertTrue((params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0)
     }
 
     @Test
-    fun `overlayReattachesOnRotationKeepsNeutralAndAbandonsAudioFocusOnHide`() {
+    fun `showNavigatesHomeKeepsOverlayAcrossLauncherAndBackReturnsHomeWithoutUnlocking`() {
         val controller = FocusOverlayController(mockService, trackingEngine, notificationHelper, uiContext = context)
         controller.show(AppCatalog.INSTAGRAM_PACKAGE)
         assertTrue(controller.isOverlayVisible())
         assertTrue(controller.isAudioFocusHeld())
+        Mockito.verify(mockService, Mockito.times(1)).performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
 
         // Neutral window keeps overlay visible
         controller.onForegroundPackageChanged("com.android.systemui", isNeutral = true)
+        assertTrue(controller.isOverlayVisible())
+
+        // Launcher foreground after GLOBAL_ACTION_HOME keeps full-screen lock screen visible until user acts
+        controller.onForegroundPackageChanged("com.google.android.apps.nexuslauncher", isNeutral = false)
         assertTrue(controller.isOverlayVisible())
 
         // Rotation re-attaches without losing package
@@ -132,26 +136,32 @@ class OverlayAndUnlockFlowTest {
         assertTrue(controller.isOverlayVisible())
         assertEquals(AppCatalog.INSTAGRAM_PACKAGE, controller.currentPackage())
 
-        // Hide abandons audio focus and removes view
-        controller.hide()
+        // Back key on overlay goes Home and removes overlay without unlocking
+        val attachedView = Mockito.mockingDetails(mockWindowManager).invocations
+            .last { it.method.name == "addView" }
+            .getArgument<android.view.View>(0)
+        attachedView.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK))
         assertFalse(controller.isOverlayVisible())
         assertFalse(controller.isAudioFocusHeld())
+        Mockito.verify(mockService, Mockito.times(2)).performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         Mockito.verify(mockAudioManager).abandonAudioFocusRequest(Mockito.any())
     }
 
     @Test
-    fun `consecutiveUnlockClicksProduceUniqueNoncesAndCancelPendingIntentOnHide`() {
+    fun `consecutiveExtendClicksProduceUniqueNoncesAndExtensionDurations`() {
         val controller = FocusOverlayController(mockService, trackingEngine, notificationHelper, uiContext = context)
         controller.show(AppCatalog.YOUTUBE_PACKAGE)
 
         val sentIntents = mutableListOf<PendingIntent>()
-        controller.onUnlockButtonClicked(isAppResumedProvider = { true }) { sentIntents.add(it) }
-        val firstNonce = trackingEngine.unlockTokenManager.peekActiveToken()?.nonce
+        controller.onUnlockButtonClicked(requestedExtensionMin = 5, isAppResumedProvider = { true }) { sentIntents.add(it) }
+        val token5 = trackingEngine.unlockTokenManager.peekActiveToken()
+        assertEquals(5, token5?.requestedExtensionMin)
 
-        controller.onUnlockButtonClicked(isAppResumedProvider = { true }) { sentIntents.add(it) }
-        val secondNonce = trackingEngine.unlockTokenManager.peekActiveToken()?.nonce
+        controller.onUnlockButtonClicked(requestedExtensionMin = 10, isAppResumedProvider = { true }) { sentIntents.add(it) }
+        val token10 = trackingEngine.unlockTokenManager.peekActiveToken()
+        assertEquals(10, token10?.requestedExtensionMin)
 
-        assertNotEquals(firstNonce, secondNonce)
+        assertNotEquals(token5?.nonce, token10?.nonce)
         assertTrue(controller.hasActivePendingIntent())
 
         controller.hide()

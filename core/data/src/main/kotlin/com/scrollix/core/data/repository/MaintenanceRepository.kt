@@ -129,6 +129,7 @@ class MaintenanceRepository @Inject constructor(
                     installTimestampMs = settings.installTimestampMs,
                     usages = baselineUsages,
                     zoneId = zone,
+                    packageNames = apps.map { it.packageName }.ifEmpty { AppCatalog.orderedApps.map { it.packageName } },
                 )
                 if (computed.isNotEmpty()) {
                     baselineRepository.saveBaselines(computed)
@@ -220,12 +221,14 @@ class MaintenanceRepository @Inject constructor(
         } else {
             emptyList()
         }
+        val apps = usageRepository.getTrackedApps()
         val computed = BaselineCalculator.finalizeEarlySkip(
             effectiveDate = effectiveDate,
             installDateKey = settings.installDateKey.ifBlank { effectiveDate },
             installTimestampMs = settings.installTimestampMs.takeIf { it > 0L } ?: nowWall,
             usages = usages,
             zoneId = zone,
+            packageNames = apps.map { it.packageName }.ifEmpty { AppCatalog.orderedApps.map { it.packageName } },
         )
         baselineRepository.saveBaselines(computed)
         return@withLock computed
@@ -269,10 +272,15 @@ class MaintenanceRepository @Inject constructor(
             zoneId = zone,
         )
 
-        val effectiveModes = AppCatalog.orderedApps.associate { appCfg ->
-            val rel = settings.perAppReliability[appCfg.packageName] ?: appCfg.defaultReliability
-            val cfgMode = settings.perAppCountingMode[appCfg.packageName] ?: CountingMode.AUTO
-            appCfg.packageName to CalibrationClassifier.resolveCountingMode(cfgMode, rel)
+        val effectiveModes = apps.associate { app ->
+            if (app.scrollLimit <= 0) {
+                app.packageName to CountingMode.TIME_ONLY
+            } else {
+                val appDefault = AppCatalog.findByPackage(app.packageName)?.defaultReliability ?: ScrollReliability.GOOD
+                val rel = settings.perAppReliability[app.packageName] ?: appDefault
+                val cfgMode = settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO
+                app.packageName to CalibrationClassifier.resolveCountingMode(cfgMode, rel)
+            }
         }
 
         val report = WeeklyReportCalculator.generateReport(

@@ -33,11 +33,15 @@ import com.scrollix.core.model.ScrollReliability
 import com.scrollix.core.model.TrackingHealthState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -93,14 +97,22 @@ class DashboardViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val refreshTick = MutableStateFlow(0)
+    private val oneSecondTicker = flow {
+        while (true) {
+            emit(Unit)
+            delay(1_000L)
+        }
+    }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val usageForEffectiveDate = trackingEngine.liveState.flatMapLatest { live ->
-        val date = live.effectiveDate.ifBlank {
-            DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
+    private val usageForEffectiveDate = trackingEngine.liveState
+        .map { live ->
+            live.effectiveDate.ifBlank {
+                DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
+            }
         }
-        usageRepository.observeUsageForDate(date)
-    }
+        .distinctUntilChanged()
+        .flatMapLatest { date -> usageRepository.observeUsageForDate(date) }
 
     val uiState: StateFlow<DashboardUiState> = combine(
         trackingEngine.liveState,
@@ -109,7 +121,7 @@ class DashboardViewModel @Inject constructor(
         lockRepository.observeLockStates(),
         settingsDataStore.settings,
         usageRepository.observeCheckpoint(),
-        refreshTick,
+        combine(refreshTick, oneSecondTicker) { tick, _ -> tick },
     ) { values ->
         val live = values[0] as com.scrollix.app.tracking.TrackingLiveState
         @Suppress("UNCHECKED_CAST")
@@ -175,10 +187,14 @@ class DashboardViewModel @Inject constructor(
             val rel = settings.perAppReliability[app.packageName]
                 ?: AppCatalog.findByPackage(app.packageName)?.defaultReliability
                 ?: ScrollReliability.GOOD
-            val mode = CalibrationClassifier.resolveCountingMode(
-                settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO,
-                rel,
-            )
+            val mode = if (app.scrollLimit <= 0) {
+                CountingMode.TIME_ONLY
+            } else {
+                CalibrationClassifier.resolveCountingMode(
+                    settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO,
+                    rel,
+                )
+            }
             if (mode != CountingMode.TIME_ONLY) {
                 totalScrolls += scrollCount
             }

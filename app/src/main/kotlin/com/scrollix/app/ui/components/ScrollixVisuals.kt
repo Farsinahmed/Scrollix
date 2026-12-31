@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,15 +29,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import com.scrollix.app.R
 import com.scrollix.app.ui.theme.ScrollixColors
 import com.scrollix.core.model.AppCatalog
@@ -132,28 +139,67 @@ fun ScrollixSplashView() {
 fun AppBrandIcon(
     packageName: String,
     size: Dp = 44.dp,
+    greyscale: Boolean = false,
 ) {
+    val filter = if (greyscale) {
+        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+    } else {
+        null
+    }
     when (packageName) {
-        AppCatalog.INSTAGRAM_PACKAGE -> InstagramVectorBadge(size)
-        AppCatalog.YOUTUBE_PACKAGE -> YouTubeVectorBadge(size)
-        AppCatalog.FACEBOOK_PACKAGE -> FacebookVectorBadge(size)
-        AppCatalog.SNAPCHAT_PACKAGE -> SnapchatVectorBadge(size)
-        else -> FocusShieldSticker(size)
+        AppCatalog.INSTAGRAM_PACKAGE -> InstagramVectorBadge(size, filter)
+        AppCatalog.YOUTUBE_PACKAGE -> YouTubeVectorBadge(size, filter)
+        AppCatalog.FACEBOOK_PACKAGE -> FacebookVectorBadge(size, filter)
+        AppCatalog.SNAPCHAT_PACKAGE -> SnapchatVectorBadge(size, filter)
+        else -> InstalledAppIconOrFallback(packageName, size, filter)
     }
 }
 
 @Composable
-private fun InstagramVectorBadge(size: Dp) {
+private fun InstalledAppIconOrFallback(
+    packageName: String,
+    size: Dp,
+    colorFilter: ColorFilter? = null,
+) {
+    val context = LocalContext.current
+    val bitmap: ImageBitmap? = remember(packageName) {
+        runCatching {
+            val drawable = context.packageManager.getApplicationIcon(packageName)
+            drawable.toBitmap(width = 96, height = 96).asImageBitmap()
+        }.getOrNull()
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            colorFilter = colorFilter,
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(12.dp)),
+            contentScale = ContentScale.Crop,
+        )
+    } else {
+        FocusShieldSticker(size)
+    }
+}
+
+@Composable
+private fun InstagramVectorBadge(size: Dp, colorFilter: ColorFilter? = null) {
+    val gray = colorFilter != null
     Canvas(modifier = Modifier.size(size)) {
         val r = this.size.minDimension * 0.28f
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFFF58529), Color(0xFFDD2A7B), Color(0xFF8134AF), Color(0xFF515BD4)),
-                start = Offset(0f, this.size.height),
-                end = Offset(this.size.width, 0f),
-            ),
-            cornerRadius = CornerRadius(r, r),
-        )
+        if (gray) {
+            drawRoundRect(color = Color(0xFF6B7280), cornerRadius = CornerRadius(r, r))
+        } else {
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFF58529), Color(0xFFDD2A7B), Color(0xFF8134AF), Color(0xFF515BD4)),
+                    start = Offset(0f, this.size.height),
+                    end = Offset(this.size.width, 0f),
+                ),
+                cornerRadius = CornerRadius(r, r),
+            )
+        }
         val stroke = this.size.minDimension * 0.085f
         val pad = this.size.minDimension * 0.21f
         drawRoundRect(
@@ -177,11 +223,11 @@ private fun InstagramVectorBadge(size: Dp) {
 }
 
 @Composable
-private fun YouTubeVectorBadge(size: Dp) {
+private fun YouTubeVectorBadge(size: Dp, colorFilter: ColorFilter? = null) {
     Canvas(modifier = Modifier.size(size)) {
         val r = this.size.minDimension * 0.28f
         drawRoundRect(
-            color = Color(0xFFFF0000),
+            color = if (colorFilter != null) Color(0xFF6B7280) else Color(0xFFFF0000),
             cornerRadius = CornerRadius(r, r),
         )
         val w = this.size.width
@@ -197,11 +243,11 @@ private fun YouTubeVectorBadge(size: Dp) {
 }
 
 @Composable
-private fun FacebookVectorBadge(size: Dp) {
+private fun FacebookVectorBadge(size: Dp, colorFilter: ColorFilter? = null) {
     Canvas(modifier = Modifier.size(size)) {
         val r = this.size.minDimension * 0.28f
         drawRoundRect(
-            color = Color(0xFF1877F2),
+            color = if (colorFilter != null) Color(0xFF6B7280) else Color(0xFF1877F2),
             cornerRadius = CornerRadius(r, r),
         )
         val w = this.size.width
@@ -226,11 +272,11 @@ private fun FacebookVectorBadge(size: Dp) {
 }
 
 @Composable
-private fun SnapchatVectorBadge(size: Dp) {
+private fun SnapchatVectorBadge(size: Dp, colorFilter: ColorFilter? = null) {
     Canvas(modifier = Modifier.size(size)) {
         val r = this.size.minDimension * 0.28f
         drawRoundRect(
-            color = Color(0xFFFFFC00),
+            color = if (colorFilter != null) Color(0xFF9CA3AF) else Color(0xFFFFFC00),
             cornerRadius = CornerRadius(r, r),
         )
         val w = this.size.width

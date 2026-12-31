@@ -6,22 +6,24 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -40,11 +43,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.scrollix.app.ui.auth.DeviceAuthHelper
 import com.scrollix.app.ui.components.AppBrandIcon
-import com.scrollix.app.ui.components.FocusShieldSticker
-import com.scrollix.app.ui.components.ScrollixBrandTopBar
 import com.scrollix.app.ui.theme.ScrollixColors
 import com.scrollix.core.model.UnlockFlowState
-import com.scrollix.core.model.UnlockReasonType
+
+private val LockScreenGrey = Color(0xFF2A2E35)
+private val LockCardGrey = Color(0xFF343A43)
+private val LockTextMuted = Color(0xFFD2D6DF)
 
 @Composable
 fun UnlockScreen(
@@ -57,10 +61,50 @@ fun UnlockScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsState()
 
-    var selectedReason by remember { mutableStateOf<UnlockReasonType?>(null) }
-    var otherNote by remember { mutableStateOf("") }
     var authPromptActive by remember { mutableStateOf(false) }
+    var autoTriggeredExt by remember(state.packageName) { mutableStateOf(false) }
     val latestFlowState by rememberUpdatedState(state.flowState)
+
+    val launchExtensionAuth: (Int) -> Unit = { minutes ->
+        if (activity != null && !authPromptActive) {
+            viewModel.selectExtensionMinutes(minutes)
+            authPromptActive = true
+            DeviceAuthHelper.authenticate(
+                activity = activity,
+                title = "Extend ${state.appLabel} by $minutes min",
+                subtitle = "Confirm your phone PIN, pattern, or password to unlock",
+                onSuccess = {
+                    authPromptActive = false
+                    viewModel.onExtensionAuthSucceeded(minutes, onUnlockedLaunchApp)
+                },
+                onFailed = {
+                    viewModel.onAuthFailed()
+                },
+                onCancelled = {
+                    authPromptActive = false
+                    viewModel.onAuthCancelled()
+                    onCancelToHome()
+                },
+                onLockedOut = { msg ->
+                    authPromptActive = false
+                    viewModel.onAuthLockedOut(msg)
+                },
+            )
+        }
+    }
+
+    LaunchedEffect(state.packageName, state.requestedExtensionMin, state.deviceSecure) {
+        val ext = state.requestedExtensionMin
+        if (!autoTriggeredExt &&
+            ext != null &&
+            state.packageName.isNotBlank() &&
+            state.deviceSecure &&
+            (state.flowState == UnlockFlowState.AUTH_PENDING || state.flowState == UnlockFlowState.AUTH_FAILED)
+        ) {
+            autoTriggeredExt = true
+            launchExtensionAuth(ext)
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -78,158 +122,137 @@ fun UnlockScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Back never unlocks the app; it closes back to the Home screen only.
     BackHandler {
         viewModel.discardOnLeave()
         onCancelToHome()
     }
 
     Scaffold(
-        containerColor = ScrollixColors.CrispBackground,
-        topBar = {
-            ScrollixBrandTopBar(
-                title = "Unlock ${state.appLabel}",
-                subtitle = "Mindful Unlock Check",
-            )
-        },
+        containerColor = LockScreenGrey,
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(1.dp, ScrollixColors.BorderMint),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    AppBrandIcon(packageName = state.packageName, size = 48.dp)
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(state.appLabel, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ScrollixColors.InkDark)
-                        Text("Today's time: ${state.usedMinutesToday} min", color = ScrollixColors.InkDark)
-                        Text("Today's scrolls: ${state.scrollsToday} scrolls (approx.)", color = ScrollixColors.InkMuted)
-                    }
-                    FocusShieldSticker(size = 42.dp)
-                }
-            }
+            AppBrandIcon(
+                packageName = state.packageName,
+                size = 76.dp,
+                greyscale = true,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "${state.appLabel} is locked",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Daily limit reached · Today: ${state.usedMinutesToday} min, ${state.scrollsToday} scrolls",
+                style = MaterialTheme.typography.bodyMedium,
+                color = LockTextMuted,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(24.dp))
 
             if (!state.deviceSecure) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Screen lock required", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
-                        Text("Enable a device PIN, pattern, password, or biometric in Android Settings to unlock apps.")
-                        Button(onClick = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = LockCardGrey),
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Screen lock required",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "Set a phone PIN, pattern, or password in Android Security Settings before extending time.",
+                            color = LockTextMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(
+                            onClick = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Text("Open Security Settings")
                         }
-                        OutlinedButton(onClick = onCancelToHome) { Text("Close") }
+                        OutlinedButton(
+                            onClick = onCancelToHome,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Close", color = Color.White)
+                        }
                     }
                 }
                 return@Column
             }
 
-            when (state.flowState) {
-                UnlockFlowState.AUTH_PENDING,
-                UnlockFlowState.AUTH_FAILED,
-                null,
-                -> {
-                    if (state.authFailedHint) {
-                        Text("Authentication attempt failed. Try again.", color = MaterialTheme.colorScheme.error)
-                    }
-                    Button(
-                        onClick = {
-                            if (activity != null) {
-                                authPromptActive = true
-                                DeviceAuthHelper.authenticate(
-                                    activity = activity,
-                                    title = "Unlock ${state.appLabel}",
-                                    subtitle = "Confirm device credential to continue",
-                                    onSuccess = {
-                                        authPromptActive = false
-                                        viewModel.onAuthSucceeded()
-                                    },
-                                    onFailed = { viewModel.onAuthFailed() },
-                                    onCancelled = {
-                                        authPromptActive = false
-                                        viewModel.onAuthCancelled()
-                                        onCancelToHome()
-                                    },
-                                    onLockedOut = { msg ->
-                                        authPromptActive = false
-                                        viewModel.onAuthLockedOut(msg)
-                                    },
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Authenticate")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.onAuthCancelled()
-                            onCancelToHome()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Cancel")
-                    }
+            if (state.flowState == UnlockFlowState.AUTH_LOCKED_OUT) {
+                Text(
+                    text = state.lockoutMessage ?: "Too many failed attempts. Try again later.",
+                    color = ScrollixColors.AlertRed,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(onClick = onCancelToHome, modifier = Modifier.fillMaxWidth()) {
+                    Text("Close")
                 }
+                return@Column
+            }
 
-                UnlockFlowState.AUTH_LOCKED_OUT -> {
-                    Text(
-                        state.lockoutMessage ?: "Too many failed attempts. Try again later.",
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    Button(onClick = onCancelToHome, modifier = Modifier.fillMaxWidth()) {
-                        Text("Close")
-                    }
-                }
+            if (state.authFailedHint) {
+                Text(
+                    text = "Wrong PIN, pattern, or password. Try again.",
+                    color = Color(0xFFFCA5A5),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
-                UnlockFlowState.REASON_PENDING -> {
-                    Text("Why do you want to open this app?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    UnlockReasonType.entries.forEach { reason ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            RadioButton(
-                                selected = selectedReason == reason,
-                                onClick = { selectedReason = reason },
-                            )
-                            Text(reason.label)
-                        }
-                    }
-                    if (selectedReason == UnlockReasonType.OTHER) {
-                        OutlinedTextField(
-                            value = otherNote,
-                            onValueChange = { otherNote = it.take(120) },
-                            label = { Text("Optional short note") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Button(
-                        enabled = selectedReason != null,
-                        onClick = {
-                            val r = selectedReason ?: return@Button
-                            viewModel.submitReasonAndUnlock(r, otherNote, onUnlockedLaunchApp)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Unlock App")
-                    }
-                }
+            Button(
+                onClick = { launchExtensionAuth(5) },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ScrollixColors.EmeraldPrimary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Text("Extend 5 minutes", fontWeight = FontWeight.SemiBold, color = Color.White)
+            }
 
-                UnlockFlowState.AUTH_CANCELLED,
-                UnlockFlowState.AUTH_OK,
-                UnlockFlowState.UNLOCKED,
-                -> Unit
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = { launchExtensionAuth(10) },
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, Color(0xFF6B7280)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Text("Extend 10 minutes", fontWeight = FontWeight.SemiBold, color = Color.White)
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            TextButton(
+                onClick = {
+                    viewModel.onAuthCancelled()
+                    onCancelToHome()
+                },
+            ) {
+                Text("Close to Home", color = LockTextMuted)
             }
         }
     }

@@ -14,20 +14,20 @@ class ScrollBurstDetectorTest {
     private val pkg = AppCatalog.INSTAGRAM_PACKAGE
 
     @Test
-    fun `first sample of vertical burst is counted retroactively`() {
+    fun `every qualifying swipe counts immediately once even when swipes are over 5s apart`() {
         val detector = ScrollBurstDetector()
         val cfg = ScrollThresholdConfig()
 
         val first = detector.onSample(ScrollSample(pkg, elapsedMs = 80L, dx = 0, dy = 120), cfg)
-        assertEquals(0, first.countedScrolls)
+        assertEquals(1, first.countedScrolls)
 
-        // 2nd vertical swipe arrives after 400ms debounce and within 5s -> counts 2 retroactively
-        val second = detector.onSample(ScrollSample(pkg, elapsedMs = 600L, dx = 0, dy = 120), cfg)
-        assertEquals(2, second.countedScrolls)
+        // Swiping after watching a 20-second Reel/Short still increments immediately by 1.
+        val second = detector.onSample(ScrollSample(pkg, elapsedMs = 20_600L, dx = 0, dy = 120), cfg)
+        assertEquals(1, second.countedScrolls)
 
-        val third = detector.onSample(ScrollSample(pkg, elapsedMs = 1_100L, dx = 0, dy = 100), cfg)
-        val fourth = detector.onSample(ScrollSample(pkg, elapsedMs = 1_600L, dx = 0, dy = 100), cfg)
-        val fifth = detector.onSample(ScrollSample(pkg, elapsedMs = 2_100L, dx = 0, dy = 100), cfg)
+        val third = detector.onSample(ScrollSample(pkg, elapsedMs = 21_100L, dx = 0, dy = 100), cfg)
+        val fourth = detector.onSample(ScrollSample(pkg, elapsedMs = 21_600L, dx = 0, dy = 100), cfg)
+        val fifth = detector.onSample(ScrollSample(pkg, elapsedMs = 22_100L, dx = 0, dy = 100), cfg)
         assertEquals(5, first.countedScrolls + second.countedScrolls + third.countedScrolls + fourth.countedScrolls + fifth.countedScrolls)
     }
 
@@ -36,12 +36,13 @@ class ScrollBurstDetectorTest {
         val detector = ScrollBurstDetector()
         val cfg = ScrollThresholdConfig(debounceMs = 400L)
 
-        detector.onSample(ScrollSample(pkg, elapsedMs = 1_000L, dx = 0, dy = 100), cfg)
+        val first = detector.onSample(ScrollSample(pkg, elapsedMs = 1_000L, dx = 0, dy = 100), cfg)
+        assertEquals(1, first.countedScrolls)
         val tooFast = detector.onSample(ScrollSample(pkg, elapsedMs = 1_250L, dx = 0, dy = 100), cfg)
         assertEquals(0, tooFast.countedScrolls)
 
         val valid = detector.onSample(ScrollSample(pkg, elapsedMs = 1_450L, dx = 0, dy = 100), cfg)
-        assertEquals(2, valid.countedScrolls)
+        assertEquals(1, valid.countedScrolls)
     }
 
     @Test
@@ -56,13 +57,15 @@ class ScrollBurstDetectorTest {
     }
 
     @Test
-    fun `unknown stream counts only when allowUnknownDirection true and caps at APPROXIMATE`() {
+    fun `unknown stream counts immediately only when allowUnknownDirection true and caps at APPROXIMATE`() {
         val detectorOn = ScrollBurstDetector()
         val cfgOn = ScrollThresholdConfig(allowUnknownDirection = true)
-        assertEquals(0, detectorOn.onSample(ScrollSample(pkg, 100L, 0, 0), cfgOn).countedScrolls)
-        val burst = detectorOn.onSample(ScrollSample(pkg, 600L, 0, 0), cfgOn)
-        assertEquals(2, burst.countedScrolls)
-        assertTrue(burst.usedUnknownDirection)
+        val first = detectorOn.onSample(ScrollSample(pkg, 100L, 0, 0), cfgOn)
+        assertEquals(1, first.countedScrolls)
+        assertTrue(first.usedUnknownDirection)
+        val second = detectorOn.onSample(ScrollSample(pkg, 600L, 0, 0), cfgOn)
+        assertEquals(1, second.countedScrolls)
+        assertTrue(second.usedUnknownDirection)
 
         val capped = CalibrationClassifier.effectiveReliability(
             calibratedReliability = null,

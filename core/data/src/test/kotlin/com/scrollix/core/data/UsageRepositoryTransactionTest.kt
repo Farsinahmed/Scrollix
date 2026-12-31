@@ -11,6 +11,7 @@ import com.scrollix.core.domain.TrackingGapCalculator
 import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.FlushCheckpoint
 import com.scrollix.core.model.ScrollSession
+import com.scrollix.core.model.TrackedApp
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -128,5 +129,52 @@ class UsageRepositoryTransactionTest {
         val row = repo.getUsageForDate("2026-12-19").single()
         // 70_000 + (55_000 - 40_000) = 85_000
         assertEquals(85_000L, EffectiveUsageCalculator.effectiveForegroundMs(row))
+    }
+
+    @Test
+    fun `clearAbsentPackagesErasesStaleSystemMsWhileKeepingAccessibilityMs`() = runTest {
+        val yt = AppCatalog.YOUTUBE_PACKAGE
+        val cp = FlushCheckpoint(
+            lastSeenWallMs = 1_000L,
+            lastSeenElapsedMs = 1_000L,
+            lastSeenDate = "2026-12-19",
+            lastSeenBootCount = 1,
+            heartbeatElapsedMs = 1_000L,
+        )
+        repo.flushAtomic(listOf(PendingFlushUsage("2026-12-19", yt, 60_000L, 1)), emptyList(), cp)
+        repo.applySystemReconciliation("2026-12-19", mapOf(yt to 7_200_000L), reconciledAtElapsed = 2_000L)
+        assertEquals(7_200_000L, EffectiveUsageCalculator.effectiveForegroundMs(repo.getUsageForDate("2026-12-19").single()))
+
+        repo.applySystemReconciliation("2026-12-19", emptyMap(), reconciledAtElapsed = 3_000L, clearAbsentPackages = true)
+        val cleared = repo.getUsageForDate("2026-12-19").single()
+        assertNull(cleared.systemMs)
+        assertEquals(60_000L, EffectiveUsageCalculator.effectiveForegroundMs(cleared))
+    }
+
+    @Test
+    fun `customAppSupportsTimeOnlyAndScrollOnlyEditAndRemovalWithoutTouchingCoreApps`() = runTest {
+        repo.seedTrackedAppsIfNeeded()
+        val game = TrackedApp("com.example.game", "Block Puzzle", timeLimitMin = 45, scrollLimit = 0, enabled = true)
+        val reader = TrackedApp("com.example.reader", "News Feed", timeLimitMin = 0, scrollLimit = 100, enabled = true)
+
+        repo.addOrUpdateTrackedApp(game)
+        repo.addOrUpdateTrackedApp(reader)
+
+        val loaded = repo.getTrackedApps()
+        assertEquals(6, loaded.size)
+        assertEquals(listOf(AppCatalog.INSTAGRAM_PACKAGE, AppCatalog.YOUTUBE_PACKAGE, AppCatalog.FACEBOOK_PACKAGE, AppCatalog.SNAPCHAT_PACKAGE), loaded.take(4).map { it.packageName })
+
+        repo.updateLimits("com.example.game", timeLimitMin = 30, scrollLimit = 0)
+        val updatedGame = repo.getTrackedApps().first { it.packageName == "com.example.game" }
+        assertEquals(30, updatedGame.timeLimitMin)
+        assertEquals(0, updatedGame.scrollLimit)
+
+        // Core apps are protected from removeCustomApp; custom apps are removed cleanly.
+        repo.removeCustomApp(AppCatalog.INSTAGRAM_PACKAGE)
+        repo.removeCustomApp("com.example.game")
+        val remaining = repo.getTrackedApps().map { it.packageName }
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in remaining)
+        assertTrue("com.example.reader" in remaining)
+        assertTrue("com.example.game" !in remaining)
     }
 }

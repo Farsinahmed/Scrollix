@@ -84,12 +84,14 @@ class SettingsGateAndUnlockTest {
         assertNull(mgr.consumeAndBeginAuth("nonce-2") { false })
 
         // Leaving before selecting reason discards auth state
-        mgr.createToken(AppCatalog.YOUTUBE_PACKAGE)
+        mgr.createToken(AppCatalog.YOUTUBE_PACKAGE, requestedExtensionMin = 5)
         mgr.consumeAndBeginAuth("nonce-2") { true }
+        assertEquals(5, mgr.activeExtensionMin())
         mgr.onAuthSucceeded()
         mgr.discard()
         assertNull(mgr.flowState())
         assertNull(mgr.activeUnlockPackage())
+        assertNull(mgr.activeExtensionMin())
     }
 
     @Test

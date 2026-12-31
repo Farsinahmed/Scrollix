@@ -6,6 +6,8 @@ import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scrollix.app.ScrollixAccessibilityService
+import com.scrollix.app.tracking.InstalledAppsProvider
+import com.scrollix.app.tracking.LaunchableAppInfo
 import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingLiveState
 import com.scrollix.app.ui.auth.DeviceAuthHelper
@@ -32,18 +34,25 @@ import com.scrollix.core.model.ScrollReliability
 import com.scrollix.core.model.TrackedApp
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class AppLimitRowState(
     val app: TrackedApp,
+    val isBuiltIn: Boolean,
     val effectiveCountingMode: CountingMode,
     val usedMsToday: Long = 0L,
     val scrollsToday: Int = 0,
@@ -54,6 +63,8 @@ data class AppLimitRowState(
 
 data class AppLimitsUiState(
     val rows: List<AppLimitRowState> = emptyList(),
+    val installedApps: List<LaunchableAppInfo> = emptyList(),
+    val loadingInstalledApps: Boolean = false,
     val observeOnly: Boolean = false,
     val statusMessage: String? = null,
     val requiresAuthFor: (() -> Unit)? = null,
@@ -68,6 +79,7 @@ class AppLimitsViewModel @Inject constructor(
     private val lockRepository: LockRepository,
     private val settingsDataStore: SettingsDataStore,
     private val trackingEngine: TrackingEngine,
+    private val installedAppsProvider: InstalledAppsProvider,
     private val settingsGateHolder: SettingsGateHolder,
     private val wallClock: WallClock,
     private val elapsedClock: ElapsedClock,
@@ -77,17 +89,27 @@ class AppLimitsViewModel @Inject constructor(
     private val messageFlow = MutableStateFlow<String?>(null)
     private val blockedFlow = MutableStateFlow(false)
     private val accessibilityPromptFlow = MutableStateFlow<String?>(null)
+    private val installedAppsFlow = MutableStateFlow<List<LaunchableAppInfo>>(emptyList())
+    private val loadingAppsFlow = MutableStateFlow(false)
     private var pendingAction: ProtectedAction? = null
     private var pendingProtectedBlock: (suspend () -> Unit)? = null
     private val authRequestCounter = MutableStateFlow(0)
+    private val oneSecondTicker = flow {
+        while (true) {
+            emit(Unit)
+            delay(1_000L)
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val usageForEffectiveDate = trackingEngine.liveState.flatMapLatest { live ->
-        val date = live.effectiveDate.ifBlank {
-            DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
+    private val usageForEffectiveDate = trackingEngine.liveState
+        .map { live ->
+            live.effectiveDate.ifBlank {
+                DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
+            }
         }
-        usageRepository.observeUsageForDate(date)
-    }
+        .distinctUntilChanged()
+        .flatMapLatest { date -> usageRepository.observeUsageForDate(date) }
 
     val uiState: StateFlow<AppLimitsUiState> = combine(
         trackingEngine.liveState,
@@ -95,10 +117,9 @@ class AppLimitsViewModel @Inject constructor(
         usageForEffectiveDate,
         lockRepository.observeLockStates(),
         settingsDataStore.settings,
-        messageFlow,
-        blockedFlow,
-        accessibilityPromptFlow,
-        authRequestCounter,
+        combine(installedAppsFlow, loadingAppsFlow) { list, loading -> list to loading },
+        combine(messageFlow, blockedFlow, accessibilityPromptFlow) { msg, blk, acc -> Triple(msg, blk, acc) },
+        combine(authRequestCounter, oneSecondTicker) { count, _ -> count },
     ) { values ->
         val live = values[0] as TrackingLiveState
         @Suppress("UNCHECKED_CAST")
@@ -108,9 +129,13 @@ class AppLimitsViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val locks = (values[3] as List<LockState>).associateBy { it.packageName }
         val settings = values[4] as AppSettings
-        val msg = values[5] as String?
-        val blocked = values[6] as Boolean
-        val promptApp = values[7] as String?
+        @Suppress("UNCHECKED_CAST")
+        val installedPair = values[5] as Pair<List<LaunchableAppInfo>, Boolean>
+        @Suppress("UNCHECKED_CAST")
+        val uiFlags = values[6] as Triple<String?, Boolean, String?>
+        val msg = uiFlags.first
+        val blocked = uiFlags.second
+        val promptApp = uiFlags.third
 
         val nowElapsed = elapsedClock.nowMs()
         val nowWall = wallClock.nowMs()
@@ -129,10 +154,14 @@ class AppLimitsViewModel @Inject constructor(
             val rel = settings.perAppReliability[app.packageName]
                 ?: AppCatalog.findByPackage(app.packageName)?.defaultReliability
                 ?: ScrollReliability.GOOD
-            val mode = CalibrationClassifier.resolveCountingMode(
-                settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO,
-                rel,
-            )
+            val mode = if (app.scrollLimit <= 0) {
+                CountingMode.TIME_ONLY
+            } else {
+                CalibrationClassifier.resolveCountingMode(
+                    settings.perAppCountingMode[app.packageName] ?: CountingMode.AUTO,
+                    rel,
+                )
+            }
             val usage = usages[app.packageName]
             val liveSegMs = if (live.activeSupportedPackage == app.packageName && live.liveSegmentStartElapsed > 0L) {
                 (nowElapsed - live.liveSegmentStartElapsed).coerceAtLeast(0L)
@@ -157,6 +186,7 @@ class AppLimitsViewModel @Inject constructor(
             val unlockRemMs = LimitEvaluator.remainingUnlockMs(lockState, nowElapsed, boot)
             AppLimitRowState(
                 app = app,
+                isBuiltIn = AppCatalog.isSupported(app.packageName),
                 effectiveCountingMode = mode,
                 usedMsToday = usedMs,
                 scrollsToday = scrolls,
@@ -185,13 +215,74 @@ class AppLimitsViewModel @Inject constructor(
                 }
             }
         }
-        AppLimitsUiState(rows, observeOnly, msg, pendingAuthCallback, blocked, promptApp)
+        AppLimitsUiState(
+            rows = rows,
+            installedApps = installedPair.first,
+            loadingInstalledApps = installedPair.second,
+            observeOnly = observeOnly,
+            statusMessage = msg,
+            requiresAuthFor = pendingAuthCallback,
+            blockedNoDeviceLock = blocked,
+            promptAccessibilityForApp = promptApp,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), AppLimitsUiState())
 
-    fun saveLimits(app: TrackedApp, newTimeMin: Int, newScrollLimit: Int) {
-        val safeTime = newTimeMin.coerceIn(1, 720)
-        val safeScroll = newScrollLimit.coerceIn(1, 10_000)
-        val isRaising = safeTime > app.timeLimitMin || safeScroll > app.scrollLimit
+    fun loadInstalledApps() {
+        viewModelScope.launch {
+            loadingAppsFlow.value = true
+            val list = withContext(Dispatchers.IO) {
+                installedAppsProvider.loadLaunchableApps()
+            }
+            installedAppsFlow.value = list
+            loadingAppsFlow.value = false
+        }
+    }
+
+    fun addCustomApp(
+        appInfo: LaunchableAppInfo,
+        restrictTime: Boolean,
+        timeLimitMin: Int,
+        restrictScrolls: Boolean,
+        scrollLimit: Int,
+    ) {
+        if (!restrictTime && !restrictScrolls) return
+        val safeTime = if (restrictTime) timeLimitMin.coerceIn(1, 720) else 0
+        val safeScroll = if (restrictScrolls) scrollLimit.coerceIn(1, 10_000) else 0
+
+        viewModelScope.launch {
+            usageRepository.addOrUpdateTrackedApp(
+                TrackedApp(
+                    packageName = appInfo.packageName,
+                    label = appInfo.label,
+                    timeLimitMin = safeTime,
+                    scrollLimit = safeScroll,
+                    enabled = true,
+                ),
+            )
+            trackingEngine.onLimitsOrSettingsChanged()
+            messageFlow.value = "${appInfo.label} added"
+            if (!isAccessibilityEnabled()) {
+                accessibilityPromptFlow.value = appInfo.label
+            }
+        }
+    }
+
+    fun saveLimits(
+        app: TrackedApp,
+        restrictTime: Boolean,
+        newTimeMin: Int,
+        restrictScrolls: Boolean,
+        newScrollLimit: Int,
+    ) {
+        if (!restrictTime && !restrictScrolls) return
+        val safeTime = if (restrictTime) newTimeMin.coerceIn(1, 720) else 0
+        val safeScroll = if (restrictScrolls) newScrollLimit.coerceIn(1, 10_000) else 0
+
+        val timeRelaxed = (app.timeLimitMin > 0 && safeTime == 0) ||
+            (safeTime > 0 && app.timeLimitMin > 0 && safeTime > app.timeLimitMin)
+        val scrollRelaxed = (app.scrollLimit > 0 && safeScroll == 0) ||
+            (safeScroll > 0 && app.scrollLimit > 0 && safeScroll > app.scrollLimit)
+        val isRaising = timeRelaxed || scrollRelaxed
 
         val writeAction: suspend () -> Unit = {
             usageRepository.updateLimits(app.packageName, safeTime, safeScroll)
@@ -216,6 +307,15 @@ class AppLimitsViewModel @Inject constructor(
             if (app.enabled && !isAccessibilityEnabled()) {
                 accessibilityPromptFlow.value = app.label
             }
+        }
+    }
+
+    fun removeCustomApp(app: TrackedApp) {
+        if (AppCatalog.isSupported(app.packageName)) return
+        executeGated(ProtectedAction.DISABLE_APP) {
+            usageRepository.removeCustomApp(app.packageName)
+            trackingEngine.onLimitsOrSettingsChanged()
+            messageFlow.value = "${app.label} removed"
         }
     }
 

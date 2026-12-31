@@ -4,6 +4,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,13 +22,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwipeVertical
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -53,9 +60,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.scrollix.app.tracking.LaunchableAppInfo
 import com.scrollix.app.ui.auth.DeviceAuthHelper
 import com.scrollix.app.ui.components.AppBrandIcon
 import com.scrollix.app.ui.components.CircularLimitRing
@@ -63,7 +72,9 @@ import com.scrollix.app.ui.components.FocusShieldSticker
 import com.scrollix.app.ui.components.ScrollixBrandTopBar
 import com.scrollix.app.ui.components.WellDoneSproutSticker
 import com.scrollix.app.ui.theme.ScrollixColors
+import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.CountingMode
+import com.scrollix.core.model.TrackedApp
 import kotlin.math.max
 
 @Composable
@@ -74,6 +85,9 @@ fun AppLimitsScreen(
     val activity = context as? FragmentActivity
     val state by viewModel.uiState.collectAsState()
     var editingRow by remember { mutableStateOf<AppLimitRowState?>(null) }
+    var showAppPicker by remember { mutableStateOf(false) }
+    var pendingAddApp by remember { mutableStateOf<LaunchableAppInfo?>(null) }
+    var removingApp by remember { mutableStateOf<TrackedApp?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { viewModel.onLeaveScreen() }
@@ -130,13 +144,75 @@ fun AppLimitsScreen(
         )
     }
 
+    if (showAppPicker) {
+        AddAppPickerDialog(
+            installedApps = state.installedApps,
+            loading = state.loadingInstalledApps,
+            trackedPackages = state.rows.map { it.app.packageName }.toSet(),
+            onDismiss = { showAppPicker = false },
+            onSelectApp = { selected ->
+                showAppPicker = false
+                pendingAddApp = selected
+            },
+        )
+    }
+
+    pendingAddApp?.let { selected ->
+        ConfigureLimitsDialog(
+            packageName = selected.packageName,
+            label = selected.label,
+            isBuiltIn = AppCatalog.isSupported(selected.packageName),
+            initialRestrictTime = true,
+            initialTimeMin = 30,
+            initialRestrictScrolls = false,
+            initialScrollLimit = 150,
+            forceTimeOnlyNote = false,
+            confirmLabel = "Add App",
+            onDismiss = { pendingAddApp = null },
+            onSave = { restrictTime, newTime, restrictScrolls, newScroll ->
+                pendingAddApp = null
+                viewModel.addCustomApp(selected, restrictTime, newTime, restrictScrolls, newScroll)
+            },
+        )
+    }
+
+    removingApp?.let { target ->
+        AlertDialog(
+            onDismissRequest = { removingApp = null },
+            title = { Text("Remove ${target.label}?") },
+            text = {
+                Text("Scrollix will stop tracking and enforcing limits on ${target.label}. Confirming removal requires your screen lock.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    removingApp = null
+                    viewModel.removeCustomApp(target)
+                }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { removingApp = null }) { Text("Cancel") }
+            },
+        )
+    }
+
     editingRow?.let { target ->
-        EditLimitDialog(
-            row = target,
+        val forcedTimeOnly = target.isBuiltIn &&
+            target.app.scrollLimit > 0 &&
+            target.effectiveCountingMode == CountingMode.TIME_ONLY
+        ConfigureLimitsDialog(
+            packageName = target.app.packageName,
+            label = target.app.label,
+            isBuiltIn = target.isBuiltIn,
+            initialRestrictTime = target.app.timeLimitMin > 0,
+            initialTimeMin = if (target.app.timeLimitMin > 0) target.app.timeLimitMin else 30,
+            initialRestrictScrolls = target.app.scrollLimit > 0,
+            initialScrollLimit = if (target.app.scrollLimit > 0) target.app.scrollLimit else 150,
+            forceTimeOnlyNote = forcedTimeOnly,
+            confirmLabel = "Save Limits",
             onDismiss = { editingRow = null },
-            onSave = { newTime, newScroll ->
+            onSave = { restrictTime, newTime, restrictScrolls, newScroll ->
                 editingRow = null
-                viewModel.saveLimits(target.app, newTime, newScroll)
+                viewModel.saveLimits(target.app, restrictTime, newTime, restrictScrolls, newScroll)
             },
         )
     }
@@ -165,28 +241,48 @@ fun AppLimitsScreen(
                     border = BorderStroke(1.dp, ScrollixColors.BorderMint),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        FocusShieldSticker(size = 48.dp)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "$activeCount of ${state.rows.size} apps protected",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = ScrollixColors.InkDark,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            FocusShieldSticker(size = 48.dp)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "$activeCount of ${state.rows.size} apps protected",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ScrollixColors.InkDark,
+                                )
+                                Text(
+                                    text = if (state.observeOnly) {
+                                        "Baseline mode: set your limits now; enforcement starts automatically after baseline."
+                                    } else {
+                                        "Edit limits on any card or add another app from your phone."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ScrollixColors.InkMuted,
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.loadInstalledApps()
+                                showAppPicker = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
                             )
-                            Text(
-                                text = if (state.observeOnly) {
-                                    "Baseline mode: set your limits now; enforcement starts automatically after baseline."
-                                } else {
-                                    "Tap Edit Limit on any app card to adjust time and scroll goals."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ScrollixColors.InkMuted,
-                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Add App", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -222,6 +318,11 @@ fun AppLimitsScreen(
                     row = row,
                     onToggleEnabled = { enabled -> viewModel.setAppEnabled(row.app, enabled) },
                     onEditClick = { editingRow = row },
+                    onRemoveClick = if (!row.isBuiltIn) {
+                        { removingApp = row.app }
+                    } else {
+                        null
+                    },
                 )
             }
 
@@ -235,13 +336,16 @@ private fun LimitAppCard(
     row: AppLimitRowState,
     onToggleEnabled: (Boolean) -> Unit,
     onEditClick: () -> Unit,
+    onRemoveClick: (() -> Unit)? = null,
 ) {
+    val hasTimeLimit = row.app.timeLimitMin > 0
+    val hasScrollLimit = row.app.scrollLimit > 0 && row.effectiveCountingMode != CountingMode.TIME_ONLY
     val timeLimitMs = (row.app.timeLimitMin * 60_000L).coerceAtLeast(1L)
-    val timeProgress = (row.usedMsToday.toFloat() / timeLimitMs.toFloat()).coerceIn(0f, 1f)
-    val scrollProgress = if (row.effectiveCountingMode == CountingMode.TIME_ONLY) {
-        0f
-    } else {
+    val timeProgress = if (hasTimeLimit) (row.usedMsToday.toFloat() / timeLimitMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val scrollProgress = if (hasScrollLimit) {
         (row.scrollsToday.toFloat() / row.app.scrollLimit.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
     }
     val peakProgress = max(timeProgress, scrollProgress)
     val pctLabel = "${(peakProgress * 100).toInt().coerceIn(0, 100)}%"
@@ -252,7 +356,8 @@ private fun LimitAppCard(
         row.observeOnly -> "Baseline active"
         row.isLocked -> "Limit reached"
         row.unlockMinutesRemaining != null -> "Unlocked · ${row.unlockMinutesRemaining}m left"
-        else -> "Time remaining: ${formatCompactMinutes(remainingMin)}"
+        hasTimeLimit -> "Time remaining: ${formatCompactMinutes(remainingMin)}"
+        else -> "Scroll limit active"
     }
     val statusColor = when {
         !row.app.enabled -> ScrollixColors.InkMuted
@@ -341,25 +446,31 @@ private fun LimitAppCard(
                         )
                     }
                     Text(
-                        text = "${formatCompactMinutes(row.usedMsToday / 60_000L)} / ${formatCompactMinutes(row.app.timeLimitMin.toLong())}",
+                        text = if (hasTimeLimit) {
+                            "${formatCompactMinutes(row.usedMsToday / 60_000L)} / ${formatCompactMinutes(row.app.timeLimitMin.toLong())}"
+                        } else {
+                            "${formatCompactMinutes(row.usedMsToday / 60_000L)} (No time limit)"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = ScrollixColors.InkDark,
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { timeProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(50)),
-                    color = if (timeProgress >= 1f) ScrollixColors.AlertRed else ScrollixColors.EmeraldPrimary,
-                    trackColor = ScrollixColors.MintSoft,
-                )
+                if (hasTimeLimit) {
+                    LinearProgressIndicator(
+                        progress = { timeProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(50)),
+                        color = if (timeProgress >= 1f) ScrollixColors.AlertRed else ScrollixColors.EmeraldPrimary,
+                        trackColor = ScrollixColors.MintSoft,
+                    )
+                }
             }
 
             // Scrolling Limit Bar
-            if (row.effectiveCountingMode == CountingMode.TIME_ONLY) {
+            if (!hasScrollLimit) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -368,7 +479,7 @@ private fun LimitAppCard(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        text = "Time-only mode active for this app.",
+                        text = if (row.app.scrollLimit <= 0) "Scroll restriction off (time-only)." else "Time-only mode active for this app.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ScrollixColors.InkMuted,
                     )
@@ -388,7 +499,7 @@ private fun LimitAppCard(
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
-                                text = "Scrolling Limit",
+                                text = if (row.isBuiltIn) "Scrolling Limit" else "General Swipe Limit",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ScrollixColors.InkMuted,
                             )
@@ -409,13 +520,36 @@ private fun LimitAppCard(
                         color = if (scrollProgress >= 1f) ScrollixColors.AlertRed else ScrollixColors.MintAccent,
                         trackColor = ScrollixColors.MintSoft,
                     )
+                    if (!row.isBuiltIn) {
+                        Text(
+                            text = "Counts general vertical swipes in this app.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ScrollixColors.InkMuted,
+                        )
+                    }
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
+                if (onRemoveClick != null) {
+                    TextButton(onClick = onRemoveClick) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove App",
+                            modifier = Modifier.size(16.dp),
+                            tint = ScrollixColors.AlertRed,
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Remove",
+                            color = ScrollixColors.AlertRed,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
                 OutlinedButton(
                     onClick = onEditClick,
                     shape = RoundedCornerShape(14.dp),
@@ -440,59 +574,227 @@ private fun LimitAppCard(
 }
 
 @Composable
-private fun EditLimitDialog(
-    row: AppLimitRowState,
+private fun AddAppPickerDialog(
+    installedApps: List<LaunchableAppInfo>,
+    loading: Boolean,
+    trackedPackages: Set<String>,
     onDismiss: () -> Unit,
-    onSave: (timeMin: Int, scrollLimit: Int) -> Unit,
+    onSelectApp: (LaunchableAppInfo) -> Unit,
 ) {
-    var timeText by remember(row.app.packageName) { mutableStateOf(row.app.timeLimitMin.toString()) }
-    var scrollText by remember(row.app.packageName) { mutableStateOf(row.app.scrollLimit.toString()) }
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(installedApps, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) installedApps else installedApps.filter {
+            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { AppBrandIcon(packageName = row.app.packageName, size = 44.dp) },
+        title = {
+            Text("Choose an App", fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search installed apps") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (loading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                } else if (filtered.isEmpty()) {
+                    Text(
+                        text = "No matching launchable apps found.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ScrollixColors.InkMuted,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(filtered, key = { it.packageName }) { item ->
+                            val alreadyAdded = item.packageName in trackedPackages
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (alreadyAdded) ScrollixColors.MintSurface else Color.White,
+                                border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !alreadyAdded) { onSelectApp(item) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AppBrandIcon(packageName = item.packageName, size = 36.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = item.packageName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ScrollixColors.InkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (alreadyAdded) {
+                                        Text(
+                                            text = "Added",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ScrollixColors.EmeraldPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+private fun ConfigureLimitsDialog(
+    packageName: String,
+    label: String,
+    isBuiltIn: Boolean,
+    initialRestrictTime: Boolean,
+    initialTimeMin: Int,
+    initialRestrictScrolls: Boolean,
+    initialScrollLimit: Int,
+    forceTimeOnlyNote: Boolean,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onSave: (restrictTime: Boolean, timeMin: Int, restrictScrolls: Boolean, scrollLimit: Int) -> Unit,
+) {
+    var restrictTime by remember(packageName) { mutableStateOf(initialRestrictTime) }
+    var restrictScrolls by remember(packageName) { mutableStateOf(initialRestrictScrolls) }
+    var timeText by remember(packageName) { mutableStateOf(initialTimeMin.toString()) }
+    var scrollText by remember(packageName) { mutableStateOf(initialScrollLimit.toString()) }
+
+    val hasValidSelection = restrictTime || restrictScrolls
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { AppBrandIcon(packageName = packageName, size = 44.dp) },
         title = {
             Text(
-                text = "${row.app.label} Limits",
+                text = "$label Limits",
                 fontWeight = FontWeight.Bold,
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Lowering limits takes effect immediately. Raising a limit requires your screen lock.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ScrollixColors.InkMuted,
-                )
-                OutlinedTextField(
-                    value = timeText,
-                    onValueChange = { timeText = it.filter(Char::isDigit) },
-                    label = { Text("Daily time limit (minutes)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!isBuiltIn) {
+                    Text(
+                        text = "Scroll counting for other apps counts general vertical swipes (not restricted to Reels or Shorts).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ScrollixColors.EmeraldPrimary,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth(),
-                )
-                if (row.effectiveCountingMode != CountingMode.TIME_ONLY) {
+                ) {
+                    Checkbox(
+                        checked = restrictTime,
+                        onCheckedChange = { restrictTime = it },
+                    )
+                    Text(
+                        text = "Restrict time",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (restrictTime) {
                     OutlinedTextField(
-                        value = scrollText,
-                        onValueChange = { scrollText = it.filter(Char::isDigit) },
-                        label = { Text("Daily scroll limit (approx.)") },
+                        value = timeText,
+                        onValueChange = { timeText = it.filter(Char::isDigit) },
+                        label = { Text("Daily time limit (minutes)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Checkbox(
+                        checked = restrictScrolls,
+                        onCheckedChange = { restrictScrolls = it },
+                    )
+                    Text(
+                        text = "Restrict scrolls",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (restrictScrolls) {
+                    OutlinedTextField(
+                        value = scrollText,
+                        onValueChange = { scrollText = it.filter(Char::isDigit) },
+                        label = { Text(if (isBuiltIn) "Daily scroll limit (approx.)" else "Daily general swipe limit (approx.)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (forceTimeOnlyNote) {
+                    Text(
+                        text = "Calibration currently uses time-only mode for this app.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ScrollixColors.InkMuted,
+                    )
+                }
+                if (!hasValidSelection) {
+                    Text(
+                        text = "Select at least one restriction: time or scrolls.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ScrollixColors.AlertRed,
                     )
                 }
             }
         },
         confirmButton = {
             Button(
+                enabled = hasValidSelection,
                 onClick = {
-                    val t = timeText.toIntOrNull() ?: row.app.timeLimitMin
-                    val s = scrollText.toIntOrNull() ?: row.app.scrollLimit
-                    onSave(t, s)
+                    val t = timeText.toIntOrNull()?.coerceAtLeast(1) ?: initialTimeMin.coerceAtLeast(1)
+                    val s = scrollText.toIntOrNull()?.coerceAtLeast(1) ?: initialScrollLimit.coerceAtLeast(1)
+                    onSave(restrictTime, t, restrictScrolls, s)
                 },
             ) {
-                Text("Save Limits")
+                Text(confirmLabel)
             }
         },
         dismissButton = {

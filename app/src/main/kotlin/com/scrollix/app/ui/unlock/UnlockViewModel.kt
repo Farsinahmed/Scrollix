@@ -31,6 +31,7 @@ data class UnlockUiState(
     val appLabel: String = "",
     val usedMinutesToday: Long = 0L,
     val scrollsToday: Int = 0,
+    val requestedExtensionMin: Int? = null,
     val flowState: UnlockFlowState? = null,
     val deviceSecure: Boolean = true,
     val lockoutMessage: String? = null,
@@ -55,15 +56,19 @@ class UnlockViewModel @Inject constructor(
 
     fun beginSession(nonce: String?): Boolean {
         val tokenMgr = trackingEngine.unlockTokenManager
-        val pkg = tokenMgr.consumeAndBeginAuth(nonce) { candidate ->
+        val pkg = tokenMgr.consumeAndBeginAuth(
+            nonce = nonce,
+            isTrackedPackage = { trackingEngine.isPackageTracked(it) },
+        ) { candidate ->
             candidate in trackingEngine.liveState.value.lockedPackages
         } ?: return false
 
-        val label = AppCatalog.findByPackage(pkg)?.displayName ?: pkg
+        val label = trackingEngine.resolveAppLabel(pkg)
         val secure = DeviceAuthHelper.isDeviceSecure(context)
         _uiState.value = UnlockUiState(
             packageName = pkg,
             appLabel = label,
+            requestedExtensionMin = tokenMgr.activeExtensionMin(),
             flowState = tokenMgr.flowState(),
             deviceSecure = secure,
         )
@@ -118,6 +123,49 @@ class UnlockViewModel @Inject constructor(
                 flowState = UnlockFlowState.AUTH_LOCKED_OUT,
                 lockoutMessage = message,
             )
+        }
+    }
+
+    fun selectExtensionMinutes(minutes: Int) {
+        val valid = minutes.coerceIn(1, 60)
+        _uiState.update { it.copy(requestedExtensionMin = valid, authFailedHint = false) }
+    }
+
+    fun onExtensionAuthSucceeded(
+        minutes: Int,
+        onUnlocked: (packageName: String) -> Unit,
+    ) {
+        val pkg = _uiState.value.packageName
+        if (pkg.isBlank() || !DeviceAuthHelper.isDeviceSecure(context)) return
+        val tokenMgr = trackingEngine.unlockTokenManager
+        tokenMgr.onAuthSucceeded()
+        if (!tokenMgr.submitReason(UnlockReasonType.OTHER)) return
+
+        val safeMin = minutes.coerceIn(1, 60)
+        viewModelScope.launch {
+            val nowElapsed = elapsedClock.nowMs()
+            val nowWall = wallClock.nowMs()
+            val zone = wallClock.zone()
+            val effDate = trackingEngine.liveState.value.effectiveDate.ifBlank {
+                DateKeyUtils.dateKeyFromEpochMillis(nowWall, zone)
+            }
+            val unlockedUntilElapsed = nowElapsed + safeMin * 60_000L
+
+            lockRepository.recordUnlockAndReason(
+                packageName = pkg,
+                unlockedUntilElapsed = unlockedUntilElapsed,
+                bootCount = bootInfo.bootCount(),
+                reason = UnlockReasonType.OTHER,
+                note = "Extended ${safeMin}m",
+                dateKey = effDate,
+                wallTs = nowWall,
+                zoneId = zone,
+            )
+            notificationHelper.cancelUnlockNotification()
+            trackingEngine.onLimitsOrSettingsChanged()
+            trackingEngine.unlockTokenManager.discard()
+            _uiState.update { it.copy(flowState = UnlockFlowState.UNLOCKED) }
+            onUnlocked(pkg)
         }
     }
 
