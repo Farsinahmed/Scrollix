@@ -4,6 +4,15 @@ All notable changes and releases for **Scrollix**.
 
 ---
 
+## [1.1.3] — Exact Visible-Reel Swipe Counting & Forward-Only Pager Tracking
+
+### Highlights
+- **Exact Visible-Reel Counting on Instagram Reels:** Locks scroll counting to `com.instagram.android:id/clips_viewer_view_pager` and increments `+1` only when `fromIndex` advances forward (`fromIndex > highestVisibleIndex`). Eliminates phantom idle counts from background `android:id/list` recyclers, double-counting when one swipe splits past `debounceMs`, partial snap-backs, and backward swipes.
+- **Forward-Only YouTube Shorts Pager Filtering:** Restricts native YouTube scroll events to `com.google.android.youtube:id/reel_recycler` with forward-only (`dy > 0`) direction checks so backward swipes and non-pager lists do not count.
+- **Lower Background Event Overhead:** Disables `TYPE_WINDOW_CONTENT_CHANGED` monitoring on native Instagram and YouTube sessions (keeping it strictly for supported browsers).
+
+---
+
 ## [1.1.2] — Home Lock Bounce, Accurate Per-Reel Counting & Single Side Panel
 
 ### Highlights

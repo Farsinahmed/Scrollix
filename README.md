@@ -35,7 +35,7 @@ All tracking data stays strictly on your device—Scrollix requests **no `INTERN
 
 Install **Scrollix** directly on any Android 11+ (API 30–34) phone without a PC:
 
-1. **Download the APK:** Open [GitHub Releases](https://github.com/Farsinahmed/Scrollix/releases) on your phone and download the latest `Scrollix-v1.1.2.apk`.
+1. **Download the APK:** Open [GitHub Releases](https://github.com/Farsinahmed/Scrollix/releases) on your phone and download the latest `Scrollix-v1.1.3.apk`.
 2. **Install the APK:** Tap the downloaded file in your **Downloads** folder (if prompted, tap **Settings → Allow from this source**, then **Install**).
 3. **Unlock Restricted Settings (Android 13 / 14+):** Before enabling Accessibility, open **Phone Settings → Apps → Scrollix → `⋮` (top-right menu) → Allow restricted settings** and confirm with your device PIN or biometric.
 4. **Finish 2-Step Setup:** Open **Scrollix**, tap **Continue** on the Privacy screen, allow **Accessibility Service** (and optionally Notifications / Battery Unrestricted), and tap **Finish Setup**.
@@ -78,4 +78,4 @@ For detailed instructions, OEM battery settings, or ADB installation, see the [D
 | [Tech Stack & Permissions](docs/TECH_STACK.md) | Complete dependency breakdown, Android permission mapping, and security/privacy design choices |
 | [Architecture Overview](docs/ARCHITECTURE.md) | 5-module layout, tracking engine, state machines, Room database schema, and navigation flow |
 | [Setup & Build Guide](docs/SETUP_GUIDE.md) | Prerequisites, Gradle debug/release APK build commands, ADB installation, and troubleshooting |
-| [Changelog](CHANGELOG.md) | Release history and feature summary (`v1.1.2`) |
+| [Changelog](CHANGELOG.md) | Release history and feature summary (`v1.1.3`) |

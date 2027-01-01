@@ -1,5 +1,6 @@
 package com.scrollix.app.di
 
+import com.scrollix.app.diagnostics.AccessibilityEventDebugLogger
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -12,4 +13,10 @@ abstract class DebugWarningModule {
     @Binds
     @Singleton
     abstract fun bindDebugWarningProvider(impl: DebugWarningProviderImpl): DebugWarningProvider
+
+    @Binds
+    @Singleton
+    abstract fun bindAccessibilityEventDebugLogger(
+        impl: AccessibilityEventDebugLoggerImpl,
+    ): AccessibilityEventDebugLogger
 }

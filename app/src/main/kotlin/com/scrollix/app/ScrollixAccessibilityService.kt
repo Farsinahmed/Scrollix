@@ -10,7 +10,10 @@ import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.scrollix.app.accessibility.BrowserUrlReader
+import com.scrollix.app.accessibility.ShortFormScrollMetadataExtractor
 import com.scrollix.app.accessibility.ShortFormSurfaceDetector
+import com.scrollix.app.diagnostics.AccessibilityEventDebugLogger
+import com.scrollix.app.diagnostics.NoOpAccessibilityEventDebugLogger
 import com.scrollix.app.notification.NotificationHelper
 import com.scrollix.app.overlay.FloatingShortcutController
 import com.scrollix.app.overlay.FocusOverlayController
@@ -50,6 +53,9 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
 
     @Inject
     lateinit var usageRepository: UsageRepository
+
+    @Inject
+    lateinit var debugLogger: AccessibilityEventDebugLogger
 
     private var overlayController: FocusOverlayController? = null
     private var floatingShortcutController: FloatingShortcutController? = null
@@ -113,18 +119,25 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
         if (event == null) return
         val eventType = event.eventType
         val pkg = event.packageName?.toString()
+        val logger = if (::debugLogger.isInitialized) debugLogger else NoOpAccessibilityEventDebugLogger
 
         if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            if (trackingEngine.canDropScrollEventImmediately(pkg)) return
-            val sample = extractScrollSample(pkg!!, event, trackingEngine.nowElapsedMs())
+            val nowElapsed = trackingEngine.nowElapsedMs()
+            if (trackingEngine.canDropScrollEventImmediately(pkg)) {
+                logger.logDroppedScrollEvent(event, nowElapsed, reason = "dropped_immediately")
+                return
+            }
+            val sample = extractScrollSample(pkg!!, event, nowElapsed)
+            logger.captureIncomingScrollEvent(event, sample)
             if (WebBrowserCatalog.isBrowser(pkg)) {
+                val webSample = ShortFormScrollMetadataExtractor.attachPagerMetadata(sample, event, isWeb = true)
                 if (trackingEngine.needsBrowserProbeOnScroll(pkg)) {
                     val webMatch = BrowserUrlReader.resolveTrackedWebMatch(this, pkg)
                     updateCachedWebShortForm(pkg, webMatch.isShortFormScrollSurface)
                     trackingEngine.onBrowserUrlAndScrollSample(
                         pkg,
                         webMatch.trackedPackage,
-                        sample,
+                        webSample,
                         webMatch.isShortFormScrollSurface,
                     )
                 } else {
@@ -135,18 +148,23 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
                         updateCachedWebShortForm(pkg, resolved)
                         resolved
                     }
-                    trackingEngine.onScrollSample(sample, isShortFormSurface = webShortForm)
+                    trackingEngine.onScrollSample(webSample, isShortFormSurface = webShortForm)
                 }
             } else {
-                val isShortForm = resolveNativeShortFormSurfaceForScroll(pkg, sample.elapsedMs)
-                trackingEngine.onScrollSample(sample, isShortFormSurface = isShortForm)
+                val nativeSample = ShortFormScrollMetadataExtractor.attachPagerMetadata(sample, event, isWeb = false)
+                val isShortForm = resolveNativeShortFormSurfaceForScroll(pkg, nativeSample.elapsedMs)
+                trackingEngine.onScrollSample(nativeSample, isShortFormSurface = isShortForm)
             }
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            if (pkg.isNullOrBlank()) return
-            if (pkg == packageName && !MainActivityForegroundTracker.isMainActivityForeground) {
+            val elapsedMs = trackingEngine.nowElapsedMs()
+            if (pkg.isNullOrBlank()) {
+                logger.logNonScrollEvent(event, elapsedMs, note = "blank_pkg")
                 return
             }
-            val elapsedMs = trackingEngine.nowElapsedMs()
+            if (pkg == packageName && !MainActivityForegroundTracker.isMainActivityForeground) {
+                logger.logNonScrollEvent(event, elapsedMs, note = "ignored_own_non_foreground_window")
+                return
+            }
             val webMatch = if (WebBrowserCatalog.isBrowser(pkg)) {
                 BrowserUrlReader.resolveTrackedWebMatch(this, pkg)
             } else {
@@ -162,18 +180,30 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
             } else {
                 clearNativeShortFormSurfaceCache()
             }
+            logger.logNonScrollEvent(
+                event,
+                elapsedMs,
+                note = "window_state_changed shortForm=${if (webMatch != null) webMatch.isShortFormScrollSurface else cachedSurfaceShortForm}",
+            )
             trackingEngine.onWindowStateChanged(pkg, resolveActiveImePackage(), elapsedMs, webMatch?.trackedPackage)
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val nowElapsed = trackingEngine.nowElapsedMs()
             if (WebBrowserCatalog.isBrowser(pkg)) {
                 val resolvedWebMatch = BrowserUrlReader.resolveTrackedWebMatch(this, pkg)
                 updateCachedWebShortForm(pkg!!, resolvedWebMatch.isShortFormScrollSurface)
+                logger.logNonScrollEvent(event, nowElapsed, note = "browser_content_changed shortForm=${resolvedWebMatch.isShortFormScrollSurface}")
                 trackingEngine.onBrowserUrlResolved(pkg, resolvedWebMatch.trackedPackage)
             } else if (ShortFormSurfaceDetector.requiresShortFormFiltering(pkg)) {
-                val nowElapsed = event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
-                if (cachedSurfacePackage != pkg || (nowElapsed - cachedSurfaceCheckedElapsedMs) >= SURFACE_CONTENT_THROTTLE_MS) {
-                    updateNativeShortFormSurfaceCache(pkg!!, nowElapsed)
+                val eventElapsed = event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+                if (cachedSurfacePackage != pkg || (eventElapsed - cachedSurfaceCheckedElapsedMs) >= SURFACE_CONTENT_THROTTLE_MS) {
+                    updateNativeShortFormSurfaceCache(pkg!!, eventElapsed)
                 }
+                logger.logNonScrollEvent(event, nowElapsed, note = "native_content_changed shortForm=$cachedSurfaceShortForm")
+            } else {
+                logger.logNonScrollEvent(event, nowElapsed, note = "other_content_changed")
             }
+        } else {
+            logger.logNonScrollEvent(event, trackingEngine.nowElapsedMs(), note = "other_event_type")
         }
     }
 

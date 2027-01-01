@@ -102,4 +102,46 @@ class ScrollBurstDetectorTest {
         // Next genuine swipe 10s later counts as 1
         assertEquals(1, detector.onSample(ScrollSample(pkg, 12_000L, dx = 0, dy = 180), igCfg).countedScrolls)
     }
+
+    @Test
+    fun `instagramReelsPagerCountsOnlyWhenVisibleReelIndexAdvancesForward`() {
+        val detector = ScrollBurstDetector()
+        val igCfg = AppCatalog.findByPackage(AppCatalog.INSTAGRAM_PACKAGE)!!.defaultThresholdConfig
+        val pagerId = AppCatalog.INSTAGRAM_REELS_PAGER_VIEW_ID
+
+        // Initial entry + idle background android:id/list RecyclerView scroll must count 0
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 100L, 0, 0, viewId = pagerId, fromIndex = 0), igCfg).countedScrolls)
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 1_000L, 0, 200, viewId = "android:id/list", fromIndex = 6), igCfg).countedScrolls)
+
+        // Split swipe spanning > 450ms (drag start at index 0 -> settle at index 1 at +499ms -> settle repeat) counts once
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 2_000L, 0, 548, viewId = pagerId, fromIndex = 0), igCfg).countedScrolls)
+        assertEquals(1, detector.onSample(ScrollSample(pkg, 2_499L, 0, 764, viewId = pagerId, fromIndex = 1), igCfg).countedScrolls)
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 2_700L, 0, 309, viewId = pagerId, fromIndex = 1), igCfg).countedScrolls)
+
+        // Partial swipe that snaps back to index 1 counts 0
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 5_000L, 0, 120, viewId = pagerId, fromIndex = 1), igCfg).countedScrolls)
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 5_200L, 0, -120, viewId = pagerId, fromIndex = 1), igCfg).countedScrolls)
+
+        // Forward (1 -> 2) then backward (2 -> 1) counts +1 (forward only)
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 8_000L, 0, 550, viewId = pagerId, fromIndex = 1), igCfg).countedScrolls)
+        assertEquals(1, detector.onSample(ScrollSample(pkg, 8_200L, 0, 800, viewId = pagerId, fromIndex = 2), igCfg).countedScrolls)
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 11_000L, 0, -550, viewId = pagerId, fromIndex = 2), igCfg).countedScrolls)
+        assertEquals(0, detector.onSample(ScrollSample(pkg, 11_200L, 0, -800, viewId = pagerId, fromIndex = 1), igCfg).countedScrolls)
+    }
+
+    @Test
+    fun `youtubeShortsIgnoresBackgroundListsAndBackwardSwipesWhileAllowingBrowserWebScrolls`() {
+        val detector = ScrollBurstDetector()
+        val ytCfg = AppCatalog.findByPackage(AppCatalog.YOUTUBE_PACKAGE)!!.defaultThresholdConfig
+        val ytPkg = AppCatalog.YOUTUBE_PACKAGE
+        val reelId = AppCatalog.YOUTUBE_SHORTS_RECYCLER_VIEW_ID
+
+        // Non-pager list ignored, forward swipe counted, backward swipe ignored
+        assertEquals(0, detector.onSample(ScrollSample(ytPkg, 500L, 0, 400, viewId = "com.google.android.youtube:id/results"), ytCfg).countedScrolls)
+        assertEquals(1, detector.onSample(ScrollSample(ytPkg, 1_000L, 0, 848, viewId = reelId), ytCfg).countedScrolls)
+        assertEquals(0, detector.onSample(ScrollSample(ytPkg, 4_000L, 0, -1041, viewId = reelId), ytCfg).countedScrolls)
+
+        // Browser web Short uses Chrome viewId and isWeb=true, so requiredViewId does not block it
+        assertEquals(1, detector.onSample(ScrollSample(ytPkg, 7_000L, 0, 300, viewId = "com.android.chrome:id/compositor_view_holder", isWeb = true), ytCfg).countedScrolls)
+    }
 }

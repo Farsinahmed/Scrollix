@@ -8,6 +8,9 @@ data class ScrollSample(
     val elapsedMs: Long,
     val dx: Int,
     val dy: Int,
+    val viewId: String? = null,
+    val fromIndex: Int = -1,
+    val isWeb: Boolean = false,
 )
 
 enum class ScrollDirection {
@@ -36,6 +39,9 @@ data class ScrollThresholdConfig(
     val countingMode: CountingMode = CountingMode.AUTO,
     val approximate: Boolean = false,
     val settleGapMs: Long = 0L,
+    val requiredViewId: String? = null,
+    val countForwardOnly: Boolean = false,
+    val requirePagerIndexAdvance: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_DEBOUNCE_MS = 400L

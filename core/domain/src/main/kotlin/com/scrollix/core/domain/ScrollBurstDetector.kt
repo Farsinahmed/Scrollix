@@ -14,24 +14,20 @@ data class ScrollDetectionResult(
 )
 
 /**
- * Debounces scroll events, enforces directional filtering + fling-settle quiet gap,
- * and immediately counts each qualifying swipe once.
+ * Tracks visible Reel/Short transitions, enforces directional/pager-view filtering + fling-settle
+ * quiet gap, and counts forward transitions when the visible reel changes.
  */
 class ScrollBurstDetector {
 
     private var lastAcceptedElapsedMs: Long = -1L
     private var lastScrollActivityElapsedMs: Long = -1L
+    private var highestVisibleIndex: Int? = null
+    private var lastVisibleIndex: Int? = null
 
     fun onSample(
         sample: ScrollSample,
         config: ScrollThresholdConfig,
     ): ScrollDetectionResult {
-        val direction = ScrollDirectionClassifier.classify(
-            dx = sample.dx,
-            dy = sample.dy,
-            minVerticalDeltaPx = config.minVerticalDeltaPx,
-        )
-
         val now = sample.elapsedMs
         val gapSinceLastActivity = if (lastScrollActivityElapsedMs >= 0L) {
             (now - lastScrollActivityElapsedMs).coerceAtLeast(0L)
@@ -42,6 +38,28 @@ class ScrollBurstDetector {
             (now - lastAcceptedElapsedMs).coerceAtLeast(0L)
         } else {
             Long.MAX_VALUE
+        }
+
+        if (!sample.isWeb && config.requiredViewId != null &&
+            sample.viewId != null && sample.viewId != config.requiredViewId
+        ) {
+            return ScrollDetectionResult(
+                direction = ScrollDirection.UNKNOWN,
+                countedScrolls = 0,
+                usedUnknownDirection = false,
+                dropReason = "non_pager_view_${sample.viewId}",
+                gapSinceLastEventMs = gapSinceLastActivity,
+            )
+        }
+
+        val direction = ScrollDirectionClassifier.classify(
+            dx = sample.dx,
+            dy = sample.dy,
+            minVerticalDeltaPx = config.minVerticalDeltaPx,
+        )
+
+        if (config.requirePagerIndexAdvance && !sample.isWeb && sample.fromIndex >= 0) {
+            return handlePagerIndexAdvance(sample, config, direction, now, gapSinceLastActivity)
         }
 
         val eligible = when (direction) {
@@ -58,6 +76,16 @@ class ScrollBurstDetector {
                 countedScrolls = 0,
                 usedUnknownDirection = false,
                 dropReason = "direction_$direction",
+                gapSinceLastEventMs = gapSinceLastActivity,
+            )
+        }
+
+        if (direction == ScrollDirection.VERTICAL && config.countForwardOnly && sample.dy <= 0) {
+            return ScrollDetectionResult(
+                direction = direction,
+                countedScrolls = 0,
+                usedUnknownDirection = false,
+                dropReason = "backward_scroll",
                 gapSinceLastEventMs = gapSinceLastActivity,
             )
         }
@@ -95,8 +123,97 @@ class ScrollBurstDetector {
         )
     }
 
+    private fun handlePagerIndexAdvance(
+        sample: ScrollSample,
+        config: ScrollThresholdConfig,
+        direction: ScrollDirection,
+        now: Long,
+        gapSinceLastActivity: Long,
+    ): ScrollDetectionResult {
+        if (direction == ScrollDirection.HORIZONTAL) {
+            return ScrollDetectionResult(
+                direction = direction,
+                countedScrolls = 0,
+                usedUnknownDirection = false,
+                dropReason = "direction_HORIZONTAL",
+                gapSinceLastEventMs = gapSinceLastActivity,
+            )
+        }
+
+        val prevLast = lastVisibleIndex
+        val prevMax = highestVisibleIndex
+        lastVisibleIndex = sample.fromIndex
+
+        // If the Reels pager reloads back to index 0 from a deeper reel (e.g. tab reload/refresh), reset cleanly.
+        if (prevMax != null && prevMax >= 2 && sample.fromIndex == 0 && (prevLast == null || prevLast > 1)) {
+            highestVisibleIndex = 0
+            return ScrollDetectionResult(
+                direction = direction,
+                countedScrolls = 0,
+                usedUnknownDirection = false,
+                dropReason = "pager_index_reset_0",
+                gapSinceLastEventMs = gapSinceLastActivity,
+            )
+        }
+
+        if (sample.dx == 0 && sample.dy == 0) {
+            highestVisibleIndex = maxOf(prevMax ?: sample.fromIndex, sample.fromIndex)
+            return ScrollDetectionResult(
+                direction = direction,
+                countedScrolls = 0,
+                usedUnknownDirection = false,
+                dropReason = "pager_index_seed_${sample.fromIndex}",
+                gapSinceLastEventMs = gapSinceLastActivity,
+            )
+        }
+
+        if (prevMax == null) {
+            highestVisibleIndex = sample.fromIndex
+            return ScrollDetectionResult(
+                direction = direction,
+                countedScrolls = 0,
+                usedUnknownDirection = false,
+                dropReason = "pager_index_init_${sample.fromIndex}",
+                gapSinceLastEventMs = gapSinceLastActivity,
+            )
+        }
+
+        if (config.countForwardOnly && sample.dy < 0) {
+            return ScrollDetectionResult(
+                direction = direction,
+                countedScrolls = 0,
+                usedUnknownDirection = false,
+                dropReason = "backward_scroll",
+                gapSinceLastEventMs = gapSinceLastActivity,
+            )
+        }
+
+        if (sample.fromIndex > prevMax) {
+            highestVisibleIndex = sample.fromIndex
+            lastScrollActivityElapsedMs = now
+            lastAcceptedElapsedMs = now
+            return ScrollDetectionResult(
+                direction = direction,
+                countedScrolls = 1,
+                usedUnknownDirection = false,
+                dropReason = null,
+                gapSinceLastEventMs = gapSinceLastActivity,
+            )
+        }
+
+        return ScrollDetectionResult(
+            direction = direction,
+            countedScrolls = 0,
+            usedUnknownDirection = false,
+            dropReason = "same_or_prev_reel_${sample.fromIndex}_max_$prevMax",
+            gapSinceLastEventMs = gapSinceLastActivity,
+        )
+    }
+
     fun reset() {
         lastAcceptedElapsedMs = -1L
         lastScrollActivityElapsedMs = -1L
+        highestVisibleIndex = null
+        lastVisibleIndex = null
     }
 }

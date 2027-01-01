@@ -20,6 +20,9 @@ object AppCatalog {
     const val FACEBOOK_PACKAGE = "com.facebook.katana"
     const val SNAPCHAT_PACKAGE = "com.snapchat.android"
 
+    const val INSTAGRAM_REELS_PAGER_VIEW_ID = "com.instagram.android:id/clips_viewer_view_pager"
+    const val YOUTUBE_SHORTS_RECYCLER_VIEW_ID = "com.google.android.youtube:id/reel_recycler"
+
     val orderedApps: List<SupportedAppConfig> = listOf(
         SupportedAppConfig(
             packageName = INSTAGRAM_PACKAGE,
@@ -33,6 +36,9 @@ object AppCatalog {
                 minVerticalDeltaPx = 80,
                 allowUnknownDirection = false,
                 approximate = false,
+                requiredViewId = INSTAGRAM_REELS_PAGER_VIEW_ID,
+                countForwardOnly = true,
+                requirePagerIndexAdvance = true,
             ),
             defaultReliability = ScrollReliability.GOOD,
         ),
@@ -48,6 +54,9 @@ object AppCatalog {
                 minVerticalDeltaPx = 80,
                 allowUnknownDirection = false,
                 approximate = false,
+                requiredViewId = YOUTUBE_SHORTS_RECYCLER_VIEW_ID,
+                countForwardOnly = true,
+                requirePagerIndexAdvance = false,
             ),
             defaultReliability = ScrollReliability.GOOD,
         ),

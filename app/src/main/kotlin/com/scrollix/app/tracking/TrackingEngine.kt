@@ -9,6 +9,8 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.scrollix.app.diagnostics.AccessibilityEventDebugLogger
+import com.scrollix.app.diagnostics.NoOpAccessibilityEventDebugLogger
 import com.scrollix.core.data.datastore.SettingsDataStore
 import com.scrollix.core.data.repository.LockRepository
 import com.scrollix.core.data.repository.MaintenanceRepository
@@ -155,6 +157,7 @@ class TrackingEngine @Inject constructor(
     private val wallClock: WallClock,
     private val elapsedClock: ElapsedClock,
     private val bootInfo: BootInfo,
+    private val debugEventLogger: AccessibilityEventDebugLogger = NoOpAccessibilityEventDebugLogger,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val engineMutex = Mutex()
@@ -515,7 +518,10 @@ class TrackingEngine @Inject constructor(
         isShortFormSurface: Boolean = true,
     ) {
         engineMutex.withLock {
-            if (!ensureInteractiveRecoveredIfUnlockedLocked()) return@withLock
+            if (!ensureInteractiveRecoveredIfUnlockedLocked()) {
+                debugEventLogger.logScrollDecision(sample, isShortFormSurface, null, counted = false, reason = "screen_not_interactive")
+                return@withLock
+            }
             recordDeliveredScroll(sample.elapsedMs)
 
             if (!bypassForegroundFilter) {
@@ -523,10 +529,16 @@ class TrackingEngine @Inject constructor(
                 if (transition.resolvedFromUnknown) {
                     applyStateMachineTransition(transition)
                 }
-                if (!transition.countThisScroll) return@withLock
+                if (!transition.countThisScroll) {
+                    debugEventLogger.logScrollDecision(sample, isShortFormSurface, null, counted = false, reason = "foreground_mismatch")
+                    return@withLock
+                }
             }
 
             if (!isShortFormSurface) {
+                val resolvedNonShortPkg = stateMachine.resolveAttributedPackage(sample.packageName)
+                burstDetectors[resolvedNonShortPkg]?.reset()
+                debugEventLogger.logScrollDecision(sample, isShortFormSurface, null, counted = false, reason = "non_short_form_surface")
                 Log.i(
                     SESSION_LOG_TAG,
                     "scroll_ignored app=${sample.packageName} reason=non_short_form_surface dx=${sample.dx} dy=${sample.dy}",
@@ -535,7 +547,10 @@ class TrackingEngine @Inject constructor(
             }
 
             val resolvedPkg = stateMachine.resolveAttributedPackage(sample.packageName)
-            if (resolvedPkg in _liveState.value.lockedPackages) return@withLock
+            if (resolvedPkg in _liveState.value.lockedPackages) {
+                debugEventLogger.logScrollDecision(sample, isShortFormSurface, null, counted = false, reason = "app_locked")
+                return@withLock
+            }
             val effectiveSample = if (resolvedPkg == sample.packageName) sample else sample.copy(packageName = resolvedPkg)
 
             val settings = settingsDataStore.current()
@@ -591,12 +606,27 @@ class TrackingEngine @Inject constructor(
                     SESSION_LOG_TAG,
                     "scroll_counted app=${effectiveSample.packageName} dx=${sample.dx} dy=${sample.dy} dir=${result.direction} gapMs=${result.gapSinceLastEventMs} total=$newTotalScrolls$extSuffix",
                 )
+                debugEventLogger.logScrollDecision(
+                    sample = sample,
+                    shortForm = isShortFormSurface,
+                    direction = result.direction,
+                    counted = true,
+                    reason = "counted",
+                    total = newTotalScrolls,
+                )
                 // Persist immediately so Flow/LiveData UI observers update without waiting for the periodic flush.
                 flushInternal(closeOpenSegment = false, triggerReconcile = false)
             } else {
                 Log.i(
                     SESSION_LOG_TAG,
                     "scroll_ignored app=${effectiveSample.packageName} reason=${result.dropReason ?: "filtered"} dx=${sample.dx} dy=${sample.dy} dir=${result.direction} gapMs=${result.gapSinceLastEventMs}",
+                )
+                debugEventLogger.logScrollDecision(
+                    sample = sample,
+                    shortForm = isShortFormSurface,
+                    direction = result.direction,
+                    counted = false,
+                    reason = result.dropReason ?: "filtered",
                 )
             }
         }
@@ -680,6 +710,7 @@ class TrackingEngine @Inject constructor(
         limitTimerJob?.cancel()
         unlockExpiryJob?.cancel()
         val transition = stateMachine.onScreenOff()
+        burstDetectors.values.forEach { it.reset() }
         host?.setScrollEvents(false)
         host?.setBrowserContentEvents(false)
         host?.hideFocusOverlay()
@@ -745,10 +776,7 @@ class TrackingEngine @Inject constructor(
 
     private suspend fun applyStateMachineTransition(transition: ForegroundWindowStateMachine.TransitionResult) {
         host?.setScrollEvents(transition.scrollEventsEnabled)
-        val needContentMonitoring = transition.browserContentEventsEnabled ||
-            transition.activeSupportedPackage == AppCatalog.INSTAGRAM_PACKAGE ||
-            transition.activeSupportedPackage == AppCatalog.YOUTUBE_PACKAGE
-        host?.setBrowserContentEvents(needContentMonitoring)
+        host?.setBrowserContentEvents(transition.browserContentEventsEnabled)
         val nowElapsed = elapsedClock.nowMs()
         val eval = evaluateClockLocked()
 
