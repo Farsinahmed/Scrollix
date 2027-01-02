@@ -19,6 +19,7 @@ import com.scrollix.core.database.ScrollixDatabase
 import com.scrollix.core.domain.BootInfo
 import com.scrollix.core.domain.EffectiveUsageCalculator
 import com.scrollix.core.domain.ElapsedClock
+import com.scrollix.core.domain.ForegroundWindowStateMachine
 import com.scrollix.core.domain.WallClock
 import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.FlushCheckpoint
@@ -63,9 +64,15 @@ class TrackingEngineTest {
         var shownOverlays = mutableListOf<String>()
         var shownOverlayReasons = mutableListOf<Pair<String, LimitTriggerReason>>()
         var hideCount = 0
+        var homeActions = 0
 
         override fun setScrollEvents(enabled: Boolean) {
             scrollEnabledHistory.add(enabled)
+        }
+
+        override fun performHomeAction(): Boolean {
+            homeActions++
+            return true
         }
 
         override fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason) {
@@ -99,6 +106,9 @@ class TrackingEngineTest {
             .allowMainThreadQueries()
             .build()
         settings = SettingsDataStore(context)
+        kotlinx.coroutines.runBlocking {
+            settings.resetDefaultAppsSeedFlagForTest()
+        }
         usageRepo = UsageRepository(db)
         lockRepo = LockRepository(db)
         val baselineRepo = BaselineRepository(db)
@@ -704,5 +714,125 @@ class TrackingEngineTest {
         assertTrue(AppCatalog.INSTAGRAM_PACKAGE in engine.liveState.value.lockedPackages)
         assertEquals(3, homeActionCount)
         assertTrue(overlayVisibleFlag)
+    }
+
+    @Test
+    fun `preloadSeedsOnlyInstagramAndYouTubeAndRemovalsPersistAcrossRestart`() = runTest {
+        val host = FakeHost()
+        settings.resetDefaultAppsSeedFlagForTest()
+        settings.setSkipObserveBaseline(true)
+
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        assertEquals(
+            setOf(AppCatalog.INSTAGRAM_PACKAGE, AppCatalog.YOUTUBE_PACKAGE),
+            engine.getTrackedPackageSet(),
+        )
+
+        // Remove both default apps; simulate host disconnect & fresh reconnect (restart)
+        usageRepo.removeCustomApp(AppCatalog.YOUTUBE_PACKAGE)
+        usageRepo.removeCustomApp(AppCatalog.INSTAGRAM_PACKAGE)
+        engine.refreshSnapshotNow()
+        assertEquals(emptySet<String>(), engine.getTrackedPackageSet())
+
+        engine.onHostDisconnectedSuspend()
+        engine.onHostConnectedSuspend(host, startLoop = false)
+        assertEquals(emptySet<String>(), engine.getTrackedPackageSet())
+
+        // Add YouTube back and verify live scroll count updates QuickUsageSnapshot and locks at 5
+        usageRepo.addOrUpdateTrackedApp(
+            TrackedApp(
+                packageName = AppCatalog.YOUTUBE_PACKAGE,
+                label = "YouTube",
+                timeLimitMin = 10,
+                scrollLimit = 5,
+                enabled = true,
+            ),
+        )
+        engine.refreshSnapshotNow()
+        assertEquals(setOf(AppCatalog.YOUTUBE_PACKAGE), engine.getTrackedPackageSet())
+
+        engine.onWindowStateChangedSuspend(AppCatalog.YOUTUBE_PACKAGE, null, elapsed.ms)
+        for (i in 1..5) {
+            elapsed.ms += 700L
+            engine.onScrollSampleSuspend(
+                ScrollSample(
+                    packageName = AppCatalog.YOUTUBE_PACKAGE,
+                    elapsedMs = elapsed.ms,
+                    dx = 0,
+                    dy = 2000,
+                    viewId = AppCatalog.YOUTUBE_SHORTS_RECYCLER_VIEW_ID,
+                    isWeb = false,
+                ),
+                isShortFormSurface = true,
+            )
+        }
+        val ytItem = engine.usageSnapshot.value.apps.first { it.packageName == AppCatalog.YOUTUBE_PACKAGE }
+        assertEquals(5, ytItem.scrollCount)
+        assertTrue(ytItem.isLocked)
+        assertTrue(AppCatalog.YOUTUBE_PACKAGE in host.shownOverlays)
+    }
+
+    @Test
+    fun `lockedAppEnteringForegroundWhileMainActivityFlagStillTrueClearsFlagAndBouncesImmediately`() = runTest {
+        val host = FakeHost()
+        settings.setSkipObserveBaseline(true)
+        usageRepo.seedTrackedAppsIfNeeded()
+        usageRepo.updateLimits(AppCatalog.YOUTUBE_PACKAGE, timeLimitMin = 1, scrollLimit = 10)
+        engine.onHostConnectedSuspend(host, startLoop = false)
+
+        // Trigger 1m time lock (bounces Home once: homeActions == 1)
+        engine.onWindowStateChangedSuspend(AppCatalog.YOUTUBE_PACKAGE, null, elapsed.ms)
+        elapsed.ms += 65_000L
+        engine.flushNow()
+        assertTrue(AppCatalog.YOUTUBE_PACKAGE in engine.liveState.value.lockedPackages)
+        assertEquals(1, host.homeActions)
+
+        // Simulate returning to Scrollix UI, then launching locked YouTube before onStop resets flag
+        engine.onMainActivityForegroundSuspend()
+        host.shownOverlays.clear()
+        com.scrollix.app.overlay.MainActivityForegroundTracker.setForeground(true)
+        try {
+            elapsed.ms += 500L
+            engine.onWindowStateChangedSuspend(AppCatalog.YOUTUBE_PACKAGE, null, elapsed.ms)
+            assertFalse(com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground)
+            assertTrue(AppCatalog.YOUTUBE_PACKAGE in host.shownOverlays)
+            assertEquals(2, host.homeActions)
+        } finally {
+            com.scrollix.app.overlay.MainActivityForegroundTracker.setForeground(false)
+        }
+    }
+
+    @Test
+    fun `phantomUnsupportedWindowEventDoesNotEndSessionWhenSupportedWindowRemainsActive`() = runTest {
+        val activeHost = object : TrackingHost {
+            var scrollEnabled = false
+            override fun setScrollEvents(enabled: Boolean) {
+                scrollEnabled = enabled
+            }
+            override fun currentActiveWindowPackage(): String? = AppCatalog.INSTAGRAM_PACKAGE
+            override fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason) = Unit
+            override fun hideFocusOverlay() = Unit
+            override fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean) = Unit
+            override fun postUsageWarningNotification(packageName: String, label: String, thresholdPct: Int) = Unit
+            override fun postBreakReminderNotification(packageName: String, label: String) = Unit
+        }
+
+        usageRepo.seedTrackedAppsIfNeeded()
+        engine.onHostConnectedSuspend(activeHost, startLoop = false)
+        engine.onWindowStateChangedSuspend(AppCatalog.INSTAGRAM_PACKAGE, null, elapsed.ms)
+        assertTrue(activeHost.scrollEnabled)
+
+        // Simulate transient unsupported window (e.g. Digital Wellbeing nudge / finishing activity)
+        // while Instagram still holds the active accessibility window.
+        elapsed.ms += 100L
+        engine.onWindowStateChangedSuspend("com.google.android.apps.wellbeing", null, elapsed.ms)
+        elapsed.ms += ForegroundWindowStateMachine.EXIT_CONFIRMATION_DELAY_MS + 100L
+        // Wait real wall time for scheduleExitConfirmation coroutine on TrackingEngine's Dispatchers.Default scope
+        kotlinx.coroutines.withContext<Unit>(kotlinx.coroutines.Dispatchers.Default) {
+            kotlinx.coroutines.delay(ForegroundWindowStateMachine.EXIT_CONFIRMATION_DELAY_MS + 250L)
+        }
+
+        assertTrue(activeHost.scrollEnabled)
+        assertEquals(AppCatalog.INSTAGRAM_PACKAGE, engine.liveState.value.activeSupportedPackage)
     }
 }

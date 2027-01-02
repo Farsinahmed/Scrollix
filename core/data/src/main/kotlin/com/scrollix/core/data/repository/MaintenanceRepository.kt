@@ -51,7 +51,9 @@ class MaintenanceRepository @Inject constructor(
             val nowWall = wallClock.nowMs()
             val zone = wallClock.zone()
             settingsDataStore.ensureInstallInitialized(nowWall, zone)
-            usageRepository.seedTrackedAppsIfNeeded()
+            if (settingsDataStore.consumeDefaultAppsSeedNeeded()) {
+                usageRepository.seedTrackedAppsIfNeeded()
+            }
 
             val settings = settingsDataStore.current()
             val checkpoint = usageRepository.getCheckpoint()
@@ -246,7 +248,9 @@ class MaintenanceRepository @Inject constructor(
             database.flushCheckpointDao().deleteAll()
         }
         settingsDataStore.clearAllUserStatsPreferences()
-        usageRepository.seedTrackedAppsIfNeeded()
+        if (settingsDataStore.consumeDefaultAppsSeedNeeded()) {
+            usageRepository.seedTrackedAppsIfNeeded()
+        }
     }
 
     private suspend fun buildAndSaveReport(

@@ -213,12 +213,31 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    suspend fun resetDefaultAppsSeedFlagForTest() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(KEY_DEFAULT_APPS_SEEDED)
+        }
+    }
+
+    suspend fun consumeDefaultAppsSeedNeeded(): Boolean {
+        var shouldSeed = false
+        context.settingsDataStore.edit { prefs ->
+            if (prefs[KEY_DEFAULT_APPS_SEEDED] != true) {
+                shouldSeed = true
+                prefs[KEY_DEFAULT_APPS_SEEDED] = true
+            }
+        }
+        return shouldSeed
+    }
+
     suspend fun clearAllUserStatsPreferences() {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(KEY_SENT_WARNINGS)
             prefs.remove(KEY_SKIP_OBSERVE)
             prefs.remove(KEY_RELIABILITY_MAP)
             prefs.remove(KEY_LOCK_EXTENSIONS_MAP)
+            prefs.remove(KEY_DEFAULT_APPS_SEEDED)
         }
     }
 
@@ -252,6 +271,7 @@ class SettingsDataStore @Inject constructor(
         private val KEY_SENT_WARNINGS = stringSetPreferencesKey("sent_warnings")
         private val KEY_USAGE_TOTALS_SANITIZED_V1 = booleanPreferencesKey("usage_totals_sanitized_v1")
         private val KEY_USAGE_TOTALS_SANITIZED_V2 = booleanPreferencesKey("usage_totals_sanitized_v2")
+        private val KEY_DEFAULT_APPS_SEEDED = booleanPreferencesKey("default_apps_seeded")
         private const val KEY_IS_ONBOARDING_COMPLETE = "isOnboardingComplete"
     }
 }

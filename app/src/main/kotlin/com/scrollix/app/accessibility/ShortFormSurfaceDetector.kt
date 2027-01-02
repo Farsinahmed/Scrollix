@@ -71,6 +71,59 @@ object ShortFormSurfaceDetector {
     fun requiresShortFormFiltering(packageName: String?): Boolean =
         packageName == AppCatalog.INSTAGRAM_PACKAGE || packageName == AppCatalog.YOUTUBE_PACKAGE
 
+    fun activeWindowPackage(service: AccessibilityService): String? =
+        runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+
+    fun inspectYouTubeShortsStructure(service: AccessibilityService): YouTubeShortsStructureSnapshot {
+        val roots = collectCandidateRoots(service, AppCatalog.YOUTUBE_PACKAGE)
+        if (roots.isEmpty()) {
+            return YouTubeShortsStructureSnapshot(
+                hasPlayer = false,
+                hasBlocker = false,
+                recyclerTop = 0,
+                recyclerBottom = 0,
+                childCount = 0,
+                firstChildTop = 0,
+                firstChildBottom = 0,
+            )
+        }
+        val hasBlocker = roots.any { hasAnyVisibleId(it, YOUTUBE_BLOCKER_IDS) || hasVisibleEditText(it) }
+        val hasPlayer = !hasBlocker && roots.any { hasAnyVisibleId(it, YOUTUBE_SHORTS_IDS) }
+        val recycler = if (hasPlayer) {
+            roots.firstNotNullOfOrNull { root ->
+                runCatching { root.findAccessibilityNodeInfosByViewId(AppCatalog.YOUTUBE_SHORTS_RECYCLER_VIEW_ID) }
+                    .getOrNull()
+                    ?.firstOrNull { isTrulyVisible(it) }
+            }
+        } else {
+            null
+        }
+        val recyclerRect = Rect()
+        if (recycler != null) {
+            runCatching { recycler.getBoundsInScreen(recyclerRect) }
+        }
+        val childCount = runCatching { recycler?.childCount ?: 0 }.getOrDefault(0)
+        val firstChildRect = Rect()
+        if (recycler != null && childCount > 0) {
+            val child = runCatching { recycler.getChild(0) }.getOrNull()
+            if (child != null) {
+                runCatching { child.getBoundsInScreen(firstChildRect) }
+            }
+        }
+        return YouTubeShortsStructureSnapshot(
+            hasPlayer = hasPlayer,
+            hasBlocker = hasBlocker,
+            recyclerTop = recyclerRect.top,
+            recyclerBottom = recyclerRect.bottom,
+            childCount = childCount,
+            firstChildTop = firstChildRect.top,
+            firstChildBottom = firstChildRect.bottom,
+        )
+    }
+
+    fun describeYouTubeShortsStructure(service: AccessibilityService): String =
+        inspectYouTubeShortsStructure(service).toDebugSummary()
+
     fun isInShortFormPlayer(
         service: AccessibilityService,
         packageName: String,

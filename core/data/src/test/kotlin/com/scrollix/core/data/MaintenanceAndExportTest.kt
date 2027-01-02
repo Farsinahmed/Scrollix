@@ -68,6 +68,9 @@ class MaintenanceAndExportTest {
             .allowMainThreadQueries()
             .build()
         settings = SettingsDataStore(context)
+        kotlinx.coroutines.runBlocking {
+            settings.resetDefaultAppsSeedFlagForTest()
+        }
         usageRepo = UsageRepository(db)
         lockRepo = LockRepository(db)
         baselineRepo = BaselineRepository(db)

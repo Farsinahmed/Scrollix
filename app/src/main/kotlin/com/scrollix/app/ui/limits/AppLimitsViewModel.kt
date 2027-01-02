@@ -259,8 +259,8 @@ class AppLimitsViewModel @Inject constructor(
     }
 
     fun removeCustomApp(app: TrackedApp) {
-        if (AppCatalog.isSupported(app.packageName)) return
         executeGated(ProtectedAction.DISABLE_APP) {
+            settingsDataStore.setLockExtensionGrant(app.packageName, null)
             usageRepository.removeCustomApp(app.packageName)
             trackingEngine.onLimitsOrSettingsChanged()
             messageFlow.value = "${app.label} removed"

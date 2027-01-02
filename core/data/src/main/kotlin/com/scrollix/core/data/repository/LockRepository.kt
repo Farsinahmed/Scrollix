@@ -84,6 +84,10 @@ class LockRepository @Inject constructor(
         zoneId: ZoneId,
     ) {
         val today = DateKeyUtils.dateKeyFromEpochMillis(nowWallTs, zoneId)
+        val initialOpen = lockedIntervalDao.getOpenIntervals()
+        if (initialOpen.isEmpty() && (!isScreenInteractive || currentlyLockedPackages.isEmpty())) {
+            return
+        }
         database.withTransaction {
             val openIntervals = lockedIntervalDao.getOpenIntervals()
             val openPackages = mutableSetOf<String>()

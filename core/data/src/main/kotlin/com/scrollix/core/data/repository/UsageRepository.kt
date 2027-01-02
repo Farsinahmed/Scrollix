@@ -52,7 +52,7 @@ class UsageRepository @Inject constructor(
     }
 
     suspend fun seedTrackedAppsIfNeeded() {
-        val defaults = AppCatalog.orderedApps.map { cfg ->
+        val defaults = AppCatalog.defaultApps.map { cfg ->
             TrackedAppEntity(
                 packageName = cfg.packageName,
                 label = cfg.displayName,
@@ -80,7 +80,6 @@ class UsageRepository @Inject constructor(
     }
 
     suspend fun removeCustomApp(packageName: String) {
-        if (AppCatalog.isSupported(packageName)) return
         database.withTransaction {
             trackedAppDao.deleteByPackage(packageName)
             database.lockStateDao().deleteByPackage(packageName)

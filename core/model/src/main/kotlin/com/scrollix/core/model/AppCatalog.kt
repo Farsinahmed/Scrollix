@@ -90,6 +90,12 @@ object AppCatalog {
         ),
     )
 
+    val defaultApps: List<SupportedAppConfig> = orderedApps.filter {
+        it.packageName == INSTAGRAM_PACKAGE || it.packageName == YOUTUBE_PACKAGE
+    }
+
+    val defaultPackages: Set<String> = defaultApps.map { it.packageName }.toSet()
+
     val supportedPackages: Set<String> = orderedApps.map { it.packageName }.toSet()
 
     private val byPackage: Map<String, SupportedAppConfig> =

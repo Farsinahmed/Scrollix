@@ -158,14 +158,16 @@ fun AppLimitsScreen(
     }
 
     pendingAddApp?.let { selected ->
+        val builtIn = AppCatalog.isSupported(selected.packageName)
+        val defaults = AppCatalog.findByPackage(selected.packageName)
         ConfigureLimitsDialog(
             packageName = selected.packageName,
             label = selected.label,
-            isBuiltIn = AppCatalog.isSupported(selected.packageName),
+            isBuiltIn = builtIn,
             initialRestrictTime = true,
-            initialTimeMin = 30,
-            initialRestrictScrolls = false,
-            initialScrollLimit = 150,
+            initialTimeMin = defaults?.defaultTimeLimitMin ?: 30,
+            initialRestrictScrolls = builtIn,
+            initialScrollLimit = defaults?.defaultScrollLimit ?: 150,
             forceTimeOnlyNote = false,
             confirmLabel = "Add App",
             onDismiss = { pendingAddApp = null },
@@ -318,11 +320,7 @@ fun AppLimitsScreen(
                     row = row,
                     onToggleEnabled = { enabled -> viewModel.setAppEnabled(row.app, enabled) },
                     onEditClick = { editingRow = row },
-                    onRemoveClick = if (!row.isBuiltIn) {
-                        { removingApp = row.app }
-                    } else {
-                        null
-                    },
+                    onRemoveClick = { removingApp = row.app },
                 )
             }
 

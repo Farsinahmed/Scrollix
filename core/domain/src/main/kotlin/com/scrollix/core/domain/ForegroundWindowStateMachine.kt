@@ -32,7 +32,7 @@ class ForegroundWindowStateMachine {
         private set
 
     fun updateTrackedPackages(packages: Set<String>) {
-        trackedPackages = packages.ifEmpty { AppCatalog.supportedPackages }
+        trackedPackages = packages
     }
 
     private fun isTracked(packageName: String?): Boolean =
@@ -309,6 +309,12 @@ class ForegroundWindowStateMachine {
     }
 
     fun hasPendingExit(): Boolean = pendingExitPackage != null
+
+    fun cancelPendingExitForActiveWindow(expectedSupportedPackage: String) {
+        if (currentSupportedPackage() == expectedSupportedPackage) {
+            clearPendingExit()
+        }
+    }
 
     fun currentSupportedPackage(): String? =
         (state as? State.Known)?.packageName?.takeIf { isTracked(it) }

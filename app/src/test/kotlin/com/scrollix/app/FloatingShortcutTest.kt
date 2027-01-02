@@ -285,8 +285,8 @@ class FloatingShortcutTest {
         val snap = engine.getQuickUsageSnapshot()
         engine.onHostDisconnectedSuspend()
 
-        assertEquals(4, snap.apps.size)
-        assertEquals(AppCatalog.orderedApps.map { it.packageName }, snap.apps.map { it.packageName })
+        assertEquals(2, snap.apps.size)
+        assertEquals(AppCatalog.defaultApps.map { it.packageName }, snap.apps.map { it.packageName })
         val ig = snap.apps.first { it.packageName == AppCatalog.INSTAGRAM_PACKAGE }
         assertTrue(ig.usedMs >= 65_600L)
         assertEquals(2, ig.scrollCount)

@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityEvent
 import com.scrollix.app.accessibility.BrowserUrlReader
 import com.scrollix.app.accessibility.ShortFormScrollMetadataExtractor
 import com.scrollix.app.accessibility.ShortFormSurfaceDetector
+import com.scrollix.app.accessibility.YouTubeShortsTransitionTracker
 import com.scrollix.app.diagnostics.AccessibilityEventDebugLogger
 import com.scrollix.app.diagnostics.NoOpAccessibilityEventDebugLogger
 import com.scrollix.app.notification.NotificationHelper
@@ -24,7 +25,9 @@ import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.tracking.TrackingHost
 import com.scrollix.core.data.datastore.SettingsDataStore
 import com.scrollix.core.data.repository.UsageRepository
+import com.scrollix.core.model.AppCatalog
 import com.scrollix.core.model.LimitTriggerReason
+import com.scrollix.core.model.NeutralWindowConfig
 import com.scrollix.core.model.ScrollSample
 import com.scrollix.core.model.WebBrowserCatalog
 import dagger.hilt.android.AndroidEntryPoint
@@ -62,6 +65,9 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     private var serviceScope: CoroutineScope? = null
     private var latestShortcutEnabled: Boolean = false
     private var latestScreenInteractive: Boolean = true
+    private val ytShortsTracker = YouTubeShortsTransitionTracker()
+    @Volatile
+    private var lastYtStructuralCountElapsedMs: Long = Long.MIN_VALUE
 
     @Volatile
     private var scrollEventsEnabledFlag: Boolean = true
@@ -151,6 +157,13 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
                     trackingEngine.onScrollSample(webSample, isShortFormSurface = webShortForm)
                 }
             } else {
+                if (pkg == AppCatalog.YOUTUBE_PACKAGE &&
+                    trackingEngine.isPackageTracked(AppCatalog.YOUTUBE_PACKAGE) &&
+                    ytShortsTracker.shouldSuppressTrailingViewScrolled(nowElapsed)
+                ) {
+                    logger.logNonScrollEvent(event, nowElapsed, note = "yt_trailing_scroll_suppressed")
+                    return
+                }
                 val nativeSample = ShortFormScrollMetadataExtractor.attachPagerMetadata(sample, event, isWeb = false)
                 val isShortForm = resolveNativeShortFormSurfaceForScroll(pkg, nativeSample.elapsedMs)
                 trackingEngine.onScrollSample(nativeSample, isShortFormSurface = isShortForm)
@@ -175,9 +188,20 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
             } else {
                 clearCachedWebShortForm()
             }
-            if (ShortFormSurfaceDetector.requiresShortFormFiltering(pkg)) {
+            val activeIme = resolveActiveImePackage()
+            if (pkg == AppCatalog.YOUTUBE_PACKAGE) {
+                val ytSnapshot = ShortFormSurfaceDetector.inspectYouTubeShortsStructure(this)
+                cachedSurfacePackage = pkg
+                cachedSurfaceCheckedElapsedMs = elapsedMs
+                cachedSurfaceShortForm = ytSnapshot.hasPlayer && !ytSnapshot.hasBlocker
+                ytShortsTracker.onStructureSnapshot(ytSnapshot, elapsedMs)
+            } else if (ShortFormSurfaceDetector.requiresShortFormFiltering(pkg)) {
+                ytShortsTracker.reset()
                 updateNativeShortFormSurfaceCache(pkg, elapsedMs)
             } else {
+                if (!NeutralWindowConfig.isNeutralPackage(pkg, activeIme)) {
+                    ytShortsTracker.reset()
+                }
                 clearNativeShortFormSurfaceCache()
             }
             logger.logNonScrollEvent(
@@ -185,7 +209,7 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
                 elapsedMs,
                 note = "window_state_changed shortForm=${if (webMatch != null) webMatch.isShortFormScrollSurface else cachedSurfaceShortForm}",
             )
-            trackingEngine.onWindowStateChanged(pkg, resolveActiveImePackage(), elapsedMs, webMatch?.trackedPackage)
+            trackingEngine.onWindowStateChanged(pkg, activeIme, elapsedMs, webMatch?.trackedPackage)
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val nowElapsed = trackingEngine.nowElapsedMs()
             if (WebBrowserCatalog.isBrowser(pkg)) {
@@ -193,6 +217,38 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
                 updateCachedWebShortForm(pkg!!, resolvedWebMatch.isShortFormScrollSurface)
                 logger.logNonScrollEvent(event, nowElapsed, note = "browser_content_changed shortForm=${resolvedWebMatch.isShortFormScrollSurface}")
                 trackingEngine.onBrowserUrlResolved(pkg, resolvedWebMatch.trackedPackage)
+            } else if (pkg == AppCatalog.YOUTUBE_PACKAGE) {
+                val ytSnapshot = ShortFormSurfaceDetector.inspectYouTubeShortsStructure(this)
+                cachedSurfacePackage = pkg
+                cachedSurfaceCheckedElapsedMs = nowElapsed
+                cachedSurfaceShortForm = ytSnapshot.hasPlayer && !ytSnapshot.hasBlocker
+                val transitionCompleted = if (trackingEngine.isScreenCurrentlyInteractive() &&
+                    trackingEngine.isPackageTracked(AppCatalog.YOUTUBE_PACKAGE)
+                ) {
+                    ytShortsTracker.onStructureSnapshot(ytSnapshot, nowElapsed)
+                } else {
+                    ytShortsTracker.reset()
+                    false
+                }
+                if (transitionCompleted) {
+                    lastYtStructuralCountElapsedMs = nowElapsed
+                    val syntheticSample = ScrollSample(
+                        packageName = AppCatalog.YOUTUBE_PACKAGE,
+                        elapsedMs = nowElapsed,
+                        dx = 0,
+                        dy = maxOf(ytSnapshot.recyclerHeight, 400),
+                        viewId = AppCatalog.YOUTUBE_SHORTS_RECYCLER_VIEW_ID,
+                        isWeb = false,
+                    )
+                    logger.captureIncomingScrollEvent(event, syntheticSample)
+                    trackingEngine.onScrollSample(syntheticSample, isShortFormSurface = true)
+                } else {
+                    logger.logNonScrollEvent(
+                        event,
+                        nowElapsed,
+                        note = "native_content_changed shortForm=$cachedSurfaceShortForm ${ytSnapshot.toDebugSummary()}",
+                    )
+                }
             } else if (ShortFormSurfaceDetector.requiresShortFormFiltering(pkg)) {
                 val eventElapsed = event.eventTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
                 if (cachedSurfacePackage != pkg || (eventElapsed - cachedSurfaceCheckedElapsedMs) >= SURFACE_CONTENT_THROTTLE_MS) {
@@ -214,16 +270,19 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     }
 
     override fun onInterrupt() {
+        ytShortsTracker.reset()
         trackingEngine.onHostInterruptOrDestroy()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        ytShortsTracker.reset()
         trackingEngine.onHostDisconnected()
         tearDownOverlaysAndScope()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        ytShortsTracker.reset()
         trackingEngine.onHostInterruptOrDestroy()
         tearDownOverlaysAndScope()
         super.onDestroy()
@@ -248,7 +307,15 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
     override fun setBrowserContentEvents(enabled: Boolean) {
         if (browserContentEventsEnabledFlag != enabled) {
             browserContentEventsEnabledFlag = enabled
-            runOnMain { updateServiceEventTypes() }
+            runOnMain {
+                updateServiceEventTypes()
+                if (enabled) {
+                    val ytSnapshot = ShortFormSurfaceDetector.inspectYouTubeShortsStructure(this)
+                    if (ytSnapshot.hasPlayer && !ytSnapshot.hasBlocker) {
+                        ytShortsTracker.onStructureSnapshot(ytSnapshot, trackingEngine.nowElapsedMs())
+                    }
+                }
+            }
         }
     }
 
@@ -297,6 +364,9 @@ class ScrollixAccessibilityService : AccessibilityService(), TrackingHost {
 
     override fun isOverlayVisible(): Boolean =
         overlayController?.isOverlayVisible() == true
+
+    override fun currentActiveWindowPackage(): String? =
+        ShortFormSurfaceDetector.activeWindowPackage(this)
 
     override fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason) {
         runOnMain {

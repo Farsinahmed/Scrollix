@@ -4,6 +4,15 @@ All notable changes and releases for **Scrollix**.
 
 ---
 
+## [1.1.4] — Live YouTube Shorts Panel Sync, Lock Bounce & Stay Fixes, IG+YT Defaults
+
+### Highlights
+- **Live YouTube Shorts Counting & Floating Panel Updates:** Added `YouTubeShortsTransitionTracker` using structural `TYPE_WINDOW_CONTENT_CHANGED` events on `reel_recycler` (`bounds`/`childCount`, zero text or `contentDescription`) to count each forward Short transition immediately in real time while suppressing trailing duplicate `TYPE_VIEW_SCROLLED` events.
+- **Lock Enforcement & Stay Extension Fixes:** Fixed lock-bounce cooldown handling (`300ms`), cleared foreground main-activity suppression immediately on external app transitions, bootstrapped active-window tracking without losing `TYPE_VIEW_SCROLLED` during transient unsupported windows, and skipped redundant Room writes when no locked intervals are open.
+- **Preloaded Instagram & YouTube Only + Persistent Removal:** Replaced the 4-app preload with **Instagram** and **YouTube** only; removing any app (including preloaded defaults) now stays removed across restarts via one-time default seeding, while **+ Add App** supports adding any installed app (including Facebook and Snapchat) with optional time and scroll limits.
+
+---
+
 ## [1.1.3] — Exact Visible-Reel Swipe Counting & Forward-Only Pager Tracking
 
 ### Highlights

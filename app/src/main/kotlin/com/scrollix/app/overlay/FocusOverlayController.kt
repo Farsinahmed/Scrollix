@@ -54,6 +54,7 @@ class FocusOverlayController(
     private val audioManager = service.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile
     private var overlayView: View? = null
     private var currentLayoutParams: WindowManager.LayoutParams? = null
     private var activeLockedPackage: String? = null

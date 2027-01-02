@@ -148,7 +148,7 @@ class UsageRepositoryTransactionTest {
     }
 
     @Test
-    fun `customAppSupportsTimeOnlyAndScrollOnlyEditAndRemovalWithoutTouchingCoreApps`() = runTest {
+    fun `defaultSeedingPreloadsOnlyInstagramAndYouTubeAndEveryAppIsRemovable`() = runTest {
         repo.seedTrackedAppsIfNeeded()
         val game = TrackedApp("com.example.game", "Block Puzzle", timeLimitMin = 45, scrollLimit = 0, enabled = true)
         val reader = TrackedApp("com.example.reader", "News Feed", timeLimitMin = 0, scrollLimit = 100, enabled = true)
@@ -157,19 +157,21 @@ class UsageRepositoryTransactionTest {
         repo.addOrUpdateTrackedApp(reader)
 
         val loaded = repo.getTrackedApps()
-        assertEquals(6, loaded.size)
-        assertEquals(listOf(AppCatalog.INSTAGRAM_PACKAGE, AppCatalog.YOUTUBE_PACKAGE, AppCatalog.FACEBOOK_PACKAGE, AppCatalog.SNAPCHAT_PACKAGE), loaded.take(4).map { it.packageName })
+        assertEquals(4, loaded.size)
+        assertEquals(listOf(AppCatalog.INSTAGRAM_PACKAGE, AppCatalog.YOUTUBE_PACKAGE), loaded.take(2).map { it.packageName })
 
         repo.updateLimits("com.example.game", timeLimitMin = 30, scrollLimit = 0)
         val updatedGame = repo.getTrackedApps().first { it.packageName == "com.example.game" }
         assertEquals(30, updatedGame.timeLimitMin)
         assertEquals(0, updatedGame.scrollLimit)
 
-        // Core apps are protected from removeCustomApp; custom apps are removed cleanly.
+        // Every app, including Instagram and YouTube, can be removed cleanly.
         repo.removeCustomApp(AppCatalog.INSTAGRAM_PACKAGE)
+        repo.removeCustomApp(AppCatalog.YOUTUBE_PACKAGE)
         repo.removeCustomApp("com.example.game")
         val remaining = repo.getTrackedApps().map { it.packageName }
-        assertTrue(AppCatalog.INSTAGRAM_PACKAGE in remaining)
+        assertTrue(AppCatalog.INSTAGRAM_PACKAGE !in remaining)
+        assertTrue(AppCatalog.YOUTUBE_PACKAGE !in remaining)
         assertTrue("com.example.reader" in remaining)
         assertTrue("com.example.game" !in remaining)
     }

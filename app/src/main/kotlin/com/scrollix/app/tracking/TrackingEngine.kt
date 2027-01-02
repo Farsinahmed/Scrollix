@@ -139,6 +139,7 @@ interface TrackingHost {
     fun setBrowserContentEvents(enabled: Boolean) {}
     fun performHomeAction(): Boolean = false
     fun isOverlayVisible(): Boolean = false
+    fun currentActiveWindowPackage(): String? = null
     fun showFocusOverlay(packageName: String, triggerReason: LimitTriggerReason = LimitTriggerReason.TIME)
     fun hideFocusOverlay()
     fun onForegroundPackageChanged(packageName: String, isNeutral: Boolean)
@@ -163,10 +164,10 @@ class TrackingEngine @Inject constructor(
     private val engineMutex = Mutex()
     private val stateMachine = ForegroundWindowStateMachine()
     private val burstDetectors = ConcurrentHashMap<String, ScrollBurstDetector>().apply {
-        AppCatalog.orderedApps.forEach { put(it.packageName, ScrollBurstDetector()) }
+        AppCatalog.defaultApps.forEach { put(it.packageName, ScrollBurstDetector()) }
     }
     @Volatile
-    private var trackedAppsByPackage: Map<String, TrackedApp> = AppCatalog.orderedApps.associate { cfg ->
+    private var trackedAppsByPackage: Map<String, TrackedApp> = AppCatalog.defaultApps.associate { cfg ->
         cfg.packageName to TrackedApp(
             packageName = cfg.packageName,
             label = cfg.displayName,
@@ -256,7 +257,7 @@ class TrackingEngine @Inject constructor(
             }
 
             if (isScreenInteractive) {
-                val hint = bootstrapHintReader.readBootstrapHint(getTrackedPackageSet())
+                val hint = resolveBootstrapHintWithActiveWindowFallback()
                 val resolved = stateMachine.applyBootstrapHint(hint)
                 applyStateMachineTransition(resolved)
             } else {
@@ -278,11 +279,40 @@ class TrackingEngine @Inject constructor(
             ?: AppCatalog.findByPackage(packageName)?.displayName
             ?: packageName
 
+    private fun resolveBootstrapHintWithActiveWindowFallback(): com.scrollix.core.model.BootstrapHint {
+        val tracked = getTrackedPackageSet()
+        val usageHint = bootstrapHintReader.readBootstrapHint(tracked)
+        if (usageHint !is com.scrollix.core.model.BootstrapHint.None) return usageHint
+        val activePkg = host?.currentActiveWindowPackage() ?: return com.scrollix.core.model.BootstrapHint.None
+        return if (activePkg in tracked) {
+            com.scrollix.core.model.BootstrapHint.Supported(activePkg)
+        } else {
+            com.scrollix.core.model.BootstrapHint.None
+        }
+    }
+
     private suspend fun refreshTrackedAppsLocked() {
         val apps = usageRepository.getTrackedApps()
-        if (apps.isNotEmpty()) {
-            trackedAppsByPackage = apps.associateBy { it.packageName }
-            stateMachine.updateTrackedPackages(trackedAppsByPackage.keys)
+        val newMap = apps.associateBy { it.packageName }
+        val removed = trackedAppsByPackage.keys - newMap.keys
+        trackedAppsByPackage = newMap
+        stateMachine.updateTrackedPackages(trackedAppsByPackage.keys)
+        if (removed.isNotEmpty()) {
+            removed.forEach { pkg ->
+                burstDetectors.remove(pkg)
+                if (activeHomeLockOverlayPkg == pkg) {
+                    activeHomeLockOverlayPkg = null
+                    host?.hideFocusOverlay()
+                }
+                if (currentSegmentPackage == pkg) {
+                    closeCurrentSegmentLocked(elapsedClock.nowMs(), reason = "app_removed")
+                }
+            }
+            if (stateMachine.currentSupportedPackage() in removed) {
+                stateMachine.enterUnknown()
+                host?.setScrollEvents(isScreenInteractive)
+                host?.setBrowserContentEvents(false)
+            }
         }
     }
 
@@ -449,6 +479,11 @@ class TrackingEngine @Inject constructor(
             recordDiagWindowEvent(packageName)
             if (!ensureInteractiveRecoveredIfUnlockedLocked()) return@withLock
 
+            val isNeutral = com.scrollix.core.model.NeutralWindowConfig.isNeutralPackage(packageName, activeImePackage)
+            if (packageName != context.packageName && !isNeutral && com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground) {
+                com.scrollix.app.overlay.MainActivityForegroundTracker.setForeground(false)
+            }
+
             val quickResolved = stateMachine.resolveAttributedPackage(packageName)
             if (activeHomeLockOverlayPkg != null &&
                 quickResolved == activeHomeLockOverlayPkg &&
@@ -464,7 +499,6 @@ class TrackingEngine @Inject constructor(
                 nowElapsed = elapsedMs,
                 resolvedWebTargetPackage = resolvedWebTargetPackage,
             )
-            val isNeutral = com.scrollix.core.model.NeutralWindowConfig.isNeutralPackage(packageName, activeImePackage)
             val attributedForOverlay = stateMachine.resolveAttributedPackage(packageName)
             host?.onForegroundPackageChanged(attributedForOverlay, isNeutral)
 
@@ -759,7 +793,7 @@ class TrackingEngine @Inject constructor(
         val res = stateMachine.enterUnknown()
         host?.setScrollEvents(res.scrollEventsEnabled)
         if (applyBootstrap) {
-            val hint = bootstrapHintReader.readBootstrapHint(getTrackedPackageSet())
+            val hint = resolveBootstrapHintWithActiveWindowFallback()
             val resolved = stateMachine.applyBootstrapHint(hint)
             applyStateMachineTransition(resolved)
         }
@@ -776,7 +810,9 @@ class TrackingEngine @Inject constructor(
 
     private suspend fun applyStateMachineTransition(transition: ForegroundWindowStateMachine.TransitionResult) {
         host?.setScrollEvents(transition.scrollEventsEnabled)
-        host?.setBrowserContentEvents(transition.browserContentEventsEnabled)
+        val needContentMonitoring = transition.browserContentEventsEnabled ||
+            transition.activeSupportedPackage == AppCatalog.YOUTUBE_PACKAGE
+        host?.setBrowserContentEvents(needContentMonitoring)
         val nowElapsed = elapsedClock.nowMs()
         val eval = evaluateClockLocked()
 
@@ -826,7 +862,9 @@ class TrackingEngine @Inject constructor(
         val nowElapsed = elapsedClock.nowMs()
         val zone = wallClock.zone()
         settingsDataStore.ensureInstallInitialized(nowWall, zone)
-        usageRepository.seedTrackedAppsIfNeeded()
+        if (settingsDataStore.consumeDefaultAppsSeedNeeded()) {
+            usageRepository.seedTrackedAppsIfNeeded()
+        }
         refreshTrackedAppsLocked()
 
         val storedCp = usageRepository.getCheckpoint()
@@ -998,7 +1036,6 @@ class TrackingEngine @Inject constructor(
             settings = settingsDataStore.current()
         }
 
-        usageRepository.seedTrackedAppsIfNeeded()
         val apps = usageRepository.getTrackedApps()
         val usages = usageRepository.getUsageForDate(effectiveDate).associateBy { it.packageName }
         val lockStates = lockRepository.getLockStates().associateBy { it.packageName }
@@ -1139,10 +1176,10 @@ class TrackingEngine @Inject constructor(
                     )
                 }
                 if (!com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground) {
-                    val overlayAlreadyShownForPkg =
-                        activeHomeLockOverlayPkg == activeFg && host?.isOverlayVisible() == true
+                    val overlayVisible = host?.isOverlayVisible() == true
+                    val overlayAlreadyShownForPkg = activeHomeLockOverlayPkg == activeFg && overlayVisible
                     val shouldBounceHome = activeHomeLockOverlayPkg != activeFg ||
-                        (!overlayAlreadyShownForPkg && (nowElapsed - lastBounceHomeElapsedMs) >= LOCK_BOUNCE_COOLDOWN_MS)
+                        (!overlayVisible && (nowElapsed - lastBounceHomeElapsedMs) >= LOCK_BOUNCE_COOLDOWN_MS)
                     if (shouldBounceHome) {
                         lastBounceHomeElapsedMs = nowElapsed
                         activeHomeLockOverlayPkg = activeFg
@@ -1191,7 +1228,8 @@ class TrackingEngine @Inject constructor(
             if (anchoredHomePkg != null &&
                 anchoredHomePkg in lockedSet &&
                 isScreenInteractive &&
-                !com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground
+                !com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground &&
+                host?.isOverlayVisible() == true
             ) {
                 // Keep the single lock popup visible over Home after GLOBAL_ACTION_HOME exits the locked app.
             } else {
@@ -1287,6 +1325,16 @@ class TrackingEngine @Inject constructor(
         exitConfirmJob = scope.launch {
             delay(ForegroundWindowStateMachine.EXIT_CONFIRMATION_DELAY_MS)
             engineMutex.withLock {
+                val expectedSupported = stateMachine.currentSupportedPackage()
+                val activeWindowPkg = host?.currentActiveWindowPackage()
+                if (expectedSupported != null &&
+                    activeWindowPkg != null &&
+                    stateMachine.resolveAttributedPackage(activeWindowPkg) == expectedSupported
+                ) {
+                    stateMachine.cancelPendingExitForActiveWindow(expectedSupported)
+                    host?.setScrollEvents(isScreenInteractive)
+                    return@withLock
+                }
                 val res = stateMachine.onTick(elapsedClock.nowMs())
                 if (res.endedSupportedPackage != null) {
                     applyStateMachineTransition(res)
@@ -1491,7 +1539,7 @@ class TrackingEngine @Inject constructor(
         const val FLUSH_INTERVAL_MS = 10_000L
         private const val IDLE_FLUSH_TICKS = 10
         private const val TIMER_RESCHEDULE_TOLERANCE_MS = 150L
-        private const val LOCK_BOUNCE_COOLDOWN_MS = 1_000L
+        private const val LOCK_BOUNCE_COOLDOWN_MS = 300L
         const val RECONCILE_INTERVAL_MS = 5 * 60_000L
         private const val MAX_RECENT_SESSION_LOGS = 100
         private const val SESSION_LOG_TAG = "ScrollixSession"
