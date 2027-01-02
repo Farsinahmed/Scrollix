@@ -241,7 +241,7 @@ class SettingsViewModel @Inject constructor(
         executeGated(ProtectedAction.DELETE_ALL_DATA) {
             maintenanceRepository.deleteAllData()
             dataExportManager.cleanupTempExports()
-            trackingEngine.onLimitsOrSettingsChanged()
+            trackingEngine.onDataDeleted()
             messageFlow.value = "All local data deleted"
         }
     }

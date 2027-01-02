@@ -184,6 +184,7 @@ class FloatingShortcutTest {
             override fun bootCount(): Int = 1
         }
         val settings = SettingsDataStore(context)
+        settings.resetDefaultAppsSeedFlagForTest()
         val usageRepo = UsageRepository(db)
         val lockRepo = LockRepository(db)
         val baselineRepo = BaselineRepository(db)
@@ -259,6 +260,7 @@ class FloatingShortcutTest {
             override fun bootCount(): Int = 1
         }
         val settings = SettingsDataStore(context)
+        settings.resetDefaultAppsSeedFlagForTest()
         val usageRepo = UsageRepository(db)
         val lockRepo = LockRepository(db)
         val baselineRepo = BaselineRepository(db)

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.scrollix.core.model.AppNotificationEntry
 import com.scrollix.core.model.AppSettings
 import com.scrollix.core.model.CountingMode
 import com.scrollix.core.model.DateKeyUtils
@@ -67,6 +68,10 @@ class SettingsDataStore @Inject constructor(
 
     val sentWarningKeys: Flow<Set<String>> = context.settingsDataStore.data.map { prefs ->
         prefs[KEY_SENT_WARNINGS] ?: emptySet()
+    }
+
+    val notificationFeed: Flow<List<AppNotificationEntry>> = context.settingsDataStore.data.map { prefs ->
+        decodeNotificationList(prefs[KEY_NOTIFICATION_FEED])
     }
 
     suspend fun current(): AppSettings = settings.first()
@@ -231,6 +236,31 @@ class SettingsDataStore @Inject constructor(
         return shouldSeed
     }
 
+    suspend fun recordNotification(entry: AppNotificationEntry) {
+        context.settingsDataStore.edit { prefs ->
+            val current = decodeNotificationList(prefs[KEY_NOTIFICATION_FEED])
+                .filterNot { it.id == entry.id }
+            val updated = (listOf(entry) + current)
+                .sortedByDescending { it.timestampMs }
+                .take(MAX_NOTIFICATION_FEED_SIZE)
+            prefs[KEY_NOTIFICATION_FEED] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun dismissNotification(idPrefix: String) {
+        context.settingsDataStore.edit { prefs ->
+            val updated = decodeNotificationList(prefs[KEY_NOTIFICATION_FEED])
+                .filterNot { it.id.startsWith(idPrefix) }
+            prefs[KEY_NOTIFICATION_FEED] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun clearNotifications() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(KEY_NOTIFICATION_FEED)
+        }
+    }
+
     suspend fun clearAllUserStatsPreferences() {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(KEY_SENT_WARNINGS)
@@ -238,6 +268,7 @@ class SettingsDataStore @Inject constructor(
             prefs.remove(KEY_RELIABILITY_MAP)
             prefs.remove(KEY_LOCK_EXTENSIONS_MAP)
             prefs.remove(KEY_DEFAULT_APPS_SEEDED)
+            prefs.remove(KEY_NOTIFICATION_FEED)
         }
     }
 
@@ -249,6 +280,11 @@ class SettingsDataStore @Inject constructor(
     private inline fun <reified V> decodeMap(raw: String?): Map<String, V> {
         if (raw.isNullOrBlank()) return emptyMap()
         return runCatching { json.decodeFromString<Map<String, V>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    private fun decodeNotificationList(raw: String?): List<AppNotificationEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<AppNotificationEntry>>(raw) }.getOrDefault(emptyList())
     }
 
     companion object {
@@ -272,6 +308,8 @@ class SettingsDataStore @Inject constructor(
         private val KEY_USAGE_TOTALS_SANITIZED_V1 = booleanPreferencesKey("usage_totals_sanitized_v1")
         private val KEY_USAGE_TOTALS_SANITIZED_V2 = booleanPreferencesKey("usage_totals_sanitized_v2")
         private val KEY_DEFAULT_APPS_SEEDED = booleanPreferencesKey("default_apps_seeded")
+        private val KEY_NOTIFICATION_FEED = stringPreferencesKey("notification_feed")
         private const val KEY_IS_ONBOARDING_COMPLETE = "isOnboardingComplete"
+        private const val MAX_NOTIFICATION_FEED_SIZE = 20
     }
 }

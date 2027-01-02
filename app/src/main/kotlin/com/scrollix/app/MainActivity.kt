@@ -37,6 +37,7 @@ import com.scrollix.app.tracking.TrackingEngine
 import com.scrollix.app.ui.components.ScrollixSplashView
 import com.scrollix.app.ui.dashboard.DashboardScreen
 import com.scrollix.app.ui.limits.AppLimitsScreen
+import com.scrollix.app.ui.notifications.NotificationsScreen
 import com.scrollix.app.ui.onboarding.OnboardingScreen
 import com.scrollix.app.ui.report.WeeklyReportScreen
 import com.scrollix.app.ui.settings.SettingsScreen
@@ -55,6 +56,7 @@ import javax.inject.Inject
 private object Routes {
     const val ONBOARDING = "onboarding"
     const val DASHBOARD = "dashboard"
+    const val NOTIFICATIONS = "notifications"
     const val LIMITS = "limits"
     const val REPORT = "report"
     const val SETTINGS = "settings"
@@ -239,6 +241,14 @@ private fun ScrollixAppRoot(
                     onOpenSettings = {
                         navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
                     },
+                    onOpenNotifications = {
+                        navController.navigate(Routes.NOTIFICATIONS) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(Routes.NOTIFICATIONS) {
+                NotificationsScreen(
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(Routes.LIMITS) { AppLimitsScreen() }

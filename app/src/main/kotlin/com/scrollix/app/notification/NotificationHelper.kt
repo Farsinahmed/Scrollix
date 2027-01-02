@@ -14,15 +14,44 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.scrollix.app.MainActivity
 import com.scrollix.app.service.TrackingForegroundService
+import com.scrollix.core.data.datastore.SettingsDataStore
+import com.scrollix.core.domain.WallClock
+import com.scrollix.core.model.AppNotificationEntry
+import com.scrollix.core.model.DateKeyUtils
+import com.scrollix.core.model.NotificationCategory
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class NotificationHelper @Inject constructor(
-    @ApplicationContext private val context: Context,
-) {
-    private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+class NotificationHelper {
+    private val context: Context
+    private val settingsDataStore: SettingsDataStore?
+    private val wallClock: WallClock?
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        settingsDataStore: SettingsDataStore,
+        wallClock: WallClock,
+    ) {
+        this.context = context
+        this.settingsDataStore = settingsDataStore
+        this.wallClock = wallClock
+    }
+
+    constructor(context: Context) {
+        this.context = context
+        this.settingsDataStore = null
+        this.wallClock = null
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val manager by lazy { context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
 
     fun ensureChannels() {
         val channels = listOf(
@@ -112,6 +141,24 @@ class NotificationHelper @Inject constructor(
     }
 
     fun postWeeklyReportNotification() {
+        val store = settingsDataStore
+        val nowMs = wallClock?.nowMs() ?: System.currentTimeMillis()
+        if (store != null) {
+            val zone = wallClock?.zone() ?: java.time.ZoneId.systemDefault()
+            val dateKey = DateKeyUtils.dateKeyFromEpochMillis(nowMs, zone)
+            scope.launch {
+                store.recordNotification(
+                    AppNotificationEntry(
+                        id = "weekly_$dateKey",
+                        title = "Weekly digital report ready",
+                        body = "View your time saved, scrolls avoided, and focus hours in Weekly Report.",
+                        packageName = null,
+                        category = NotificationCategory.WEEKLY_REPORT,
+                        timestampMs = nowMs,
+                    ),
+                )
+            }
+        }
         if (!areNotificationsAllowed()) return
         ensureChannels()
         val notification = NotificationCompat.Builder(context, CHANNEL_REPORT)

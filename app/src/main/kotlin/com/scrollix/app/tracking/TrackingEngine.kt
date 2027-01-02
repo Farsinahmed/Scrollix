@@ -33,7 +33,9 @@ import com.scrollix.core.domain.UnlockTokenManager
 import com.scrollix.core.domain.WallClock
 import com.scrollix.core.domain.WarningThresholdEvaluator
 import com.scrollix.core.model.AppCatalog
+import com.scrollix.core.model.AppNotificationEntry
 import com.scrollix.core.model.ClockStatus
+import com.scrollix.core.model.NotificationCategory
 import com.scrollix.core.model.CountingMode
 import com.scrollix.core.model.DailyUsage
 import com.scrollix.core.model.DateKeyUtils
@@ -58,6 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -222,6 +225,7 @@ class TrackingEngine @Inject constructor(
     private var unlockExpiryTargetElapsedMs: Long = Long.MIN_VALUE
     private var pendingDismissJob: Job? = null
     private var maintenanceJob: Job? = null
+    private var warningKeysRestored = false
 
     private val runtimeReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -676,6 +680,19 @@ class TrackingEngine @Inject constructor(
         }
     }
 
+    fun onDataDeleted() {
+        scope.launch {
+            engineMutex.withLock {
+                warningEvaluator.clear()
+                warningKeysRestored = false
+                _liveState.update { it.copy(inAppAlerts = emptyList()) }
+                refreshTrackedAppsLocked()
+                val eval = evaluateClockLocked()
+                evaluateLimitsAndTimersLocked(eval.effectiveDate)
+            }
+        }
+    }
+
     suspend fun getQuickUsageSnapshot(): QuickUsageSnapshot = engineMutex.withLock {
         val eval = evaluateClockLocked()
         evaluateLimitsAndTimersLocked(
@@ -689,7 +706,7 @@ class TrackingEngine @Inject constructor(
         scope.launch {
             engineMutex.withLock {
                 sessionTracker.snoozeBreak(elapsedClock.nowMs(), snoozeMin)
-                dismissInAppAlert("break")
+                dismissInAppAlertSuspend("break")
             }
         }
     }
@@ -698,6 +715,28 @@ class TrackingEngine @Inject constructor(
         _liveState.update { state ->
             state.copy(inAppAlerts = state.inAppAlerts.filterNot { it.id.startsWith(idPrefix) })
         }
+        scope.launch {
+            settingsDataStore.dismissNotification(idPrefix)
+        }
+    }
+
+    internal suspend fun dismissInAppAlertSuspend(idPrefix: String) {
+        _liveState.update { state ->
+            state.copy(inAppAlerts = state.inAppAlerts.filterNot { it.id.startsWith(idPrefix) })
+        }
+        settingsDataStore.dismissNotification(idPrefix)
+    }
+
+    fun clearAllNotifications() {
+        _liveState.update { it.copy(inAppAlerts = emptyList()) }
+        scope.launch {
+            settingsDataStore.clearNotifications()
+        }
+    }
+
+    internal suspend fun clearAllNotificationsSuspend() {
+        _liveState.update { it.copy(inAppAlerts = emptyList()) }
+        settingsDataStore.clearNotifications()
     }
 
     fun startEventDiagnostics(packageName: String) {
@@ -1027,6 +1066,10 @@ class TrackingEngine @Inject constructor(
         effectiveDate: String,
         triggerOverlayAndTimers: Boolean = true,
     ) {
+        if (!warningKeysRestored) {
+            warningEvaluator.restoreSentKeys(settingsDataStore.sentWarningKeys.first())
+            warningKeysRestored = true
+        }
         val nowElapsed = elapsedClock.nowMs()
         val boot = bootInfo.bootCount()
         var settings = settingsDataStore.current()
@@ -1133,13 +1176,26 @@ class TrackingEngine @Inject constructor(
             if (newlyTriggered.isNotEmpty()) {
                 val keys = newlyTriggered.map { "$effectiveDate|${app.packageName}|$it" }
                 settingsDataStore.addSentWarningKeys(keys, effectiveDate)
-                newlyTriggered.forEach { pct ->
+                val nowWallMs = wallClock.nowMs()
+                for (pct in newlyTriggered) {
                     host?.postUsageWarningNotification(app.packageName, app.label, pct)
+                    val title = "${app.label} limit at $pct%"
+                    val body = "You've already completed $pct% of your ${app.label} limit."
                     addInAppAlert(
                         InAppAlert(
-                            id = "warn_${app.packageName}_$pct",
-                            title = "${app.label} usage alert",
-                            body = "You've already completed $pct% of your ${app.label} limit.",
+                            id = "warn_${effectiveDate}_${app.packageName}_$pct",
+                            title = title,
+                            body = body,
+                        ),
+                    )
+                    settingsDataStore.recordNotification(
+                        AppNotificationEntry(
+                            id = "warn_${effectiveDate}_${app.packageName}_$pct",
+                            title = title,
+                            body = body,
+                            packageName = app.packageName,
+                            category = NotificationCategory.USAGE_WARNING,
+                            timestampMs = nowWallMs,
                         ),
                     )
                 }
@@ -1170,9 +1226,21 @@ class TrackingEngine @Inject constructor(
                 val trigger = reasonByPkg[activeFg] ?: LimitTriggerReason.TIME
                 if (activeFg !in prevLockedSet) {
                     val snapItem = snapshotItems.firstOrNull { it.packageName == activeFg }
+                    val label = snapItem?.label ?: resolveAppLabel(activeFg)
+                    val reasonText = if (trigger == LimitTriggerReason.REELS) "scroll" else "time"
                     Log.i(
                         SESSION_LOG_TAG,
                         "limit_reached app=$activeFg reason=$trigger usedMs=${snapItem?.usedMs ?: 0L} scrolls=${snapItem?.scrollCount ?: 0}",
+                    )
+                    settingsDataStore.recordNotification(
+                        AppNotificationEntry(
+                            id = "lock_${effectiveDate}_$activeFg",
+                            title = "$label locked",
+                            body = "Daily $reasonText limit reached. Open to extend with your screen lock or wait until midnight.",
+                            packageName = activeFg,
+                            category = NotificationCategory.LIMIT_LOCKED,
+                            timestampMs = wallClock.nowMs(),
+                        ),
                     )
                 }
                 if (!com.scrollix.app.overlay.MainActivityForegroundTracker.isMainActivityForeground) {
@@ -1435,14 +1503,27 @@ class TrackingEngine @Inject constructor(
         return CalibrationClassifier.resolveCountingMode(configured, rel)
     }
 
-    private fun triggerBreakReminder(pkg: String, snoozeMin: Int) {
+    private suspend fun triggerBreakReminder(pkg: String, snoozeMin: Int) {
         val label = resolveAppLabel(pkg)
         host?.postBreakReminderNotification(pkg, label)
+        val title = "Take a short break"
+        val body = "You've been scrolling $label continuously. Take a short pause (snooze ${snoozeMin}m)."
         addInAppAlert(
             InAppAlert(
                 id = "break_$pkg",
-                title = "Time for a quick break",
-                body = "You've been scrolling $label continuously. Take a short pause (snooze ${snoozeMin}m).",
+                title = title,
+                body = body,
+                isBreakReminder = true,
+            ),
+        )
+        settingsDataStore.recordNotification(
+            AppNotificationEntry(
+                id = "break_$pkg",
+                title = title,
+                body = body,
+                packageName = pkg,
+                category = NotificationCategory.BREAK_REMINDER,
+                timestampMs = wallClock.nowMs(),
                 isBreakReminder = true,
             ),
         )

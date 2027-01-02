@@ -6,7 +6,7 @@ Use this guide if you are installing **Scrollix** directly on your Android phone
 
 ## Step 1: Download the APK
 1. Open the **Releases** page of [https://github.com/Farsinahmed/Scrollix](https://github.com/Farsinahmed/Scrollix) in your phone's browser.
-2. Download the latest `Scrollix-v1.1.4.apk` file to your device's **Downloads** folder.
+2. Download the latest `Scrollix-v1.2.4.apk` file to your device's **Downloads** folder.
 
 ---
 

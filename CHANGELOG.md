@@ -4,6 +4,15 @@ All notable changes and releases for **Scrollix**.
 
 ---
 
+## [1.2.4] — Dashboard Notifications Bell & Dedicated Notifications Page
+
+### Highlights
+- **Dashboard Bell Button with Live Badge:** Added a notification bell button in the top-right bar of the Dashboard showing a live badge count of recent alerts while keeping the main Dashboard view focused on today's summary and app cards.
+- **Dedicated Notifications Page:** Tapping the Bell opens a dedicated **Notifications** page (`NotificationsScreen`) listing incoming **Usage Warnings**, **Break Reminders**, **App Locked** alerts, and **Weekly Report** notifications with timestamps, **Snooze 10m** / **Dismiss** / **Clear all** actions, and persistent history across restarts.
+- **Restart Alert Deduplication:** Restored sent daily threshold warning keys (`WarningThresholdEvaluator.restoreSentKeys`) across process restarts so dismissed usage warnings do not re-fire after an app kill or reboot.
+
+---
+
 ## [1.1.4] — Live YouTube Shorts Panel Sync, Lock Bounce & Stay Fixes, IG+YT Defaults
 
 ### Highlights

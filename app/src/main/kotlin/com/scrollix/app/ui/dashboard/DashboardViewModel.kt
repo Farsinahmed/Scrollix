@@ -25,12 +25,14 @@ import com.scrollix.core.domain.LimitEvaluator
 import com.scrollix.core.domain.TrackingHealthEvaluator
 import com.scrollix.core.domain.WallClock
 import com.scrollix.core.model.AppCatalog
+import com.scrollix.core.model.AppNotificationEntry
 import com.scrollix.core.model.AppSettings
 import com.scrollix.core.model.ClockStatus
 import com.scrollix.core.model.CountingMode
 import com.scrollix.core.model.DateKeyUtils
 import com.scrollix.core.model.FlushCheckpoint
 import com.scrollix.core.model.LockState
+import com.scrollix.core.model.NotificationCategory
 import com.scrollix.core.model.ScrollReliability
 import com.scrollix.core.model.TrackingHealthState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -79,6 +81,7 @@ data class DashboardUiState(
     val totalUsedMsToday: Long = 0L,
     val totalScrollsToday: Int = 0,
     val inAppAlerts: List<InAppAlert> = emptyList(),
+    val notifications: List<AppNotificationEntry> = emptyList(),
     val appCards: List<AppDashboardCard> = emptyList(),
 )
 
@@ -127,6 +130,7 @@ class DashboardViewModel @Inject constructor(
         lockRepository.observeLockStates(),
         settingsDataStore.settings,
         usageRepository.observeCheckpoint(),
+        settingsDataStore.notificationFeed,
         combine(refreshTick, oneSecondTicker) { tick, _ -> tick },
     ) { values ->
         val live = values[0] as TrackingLiveState
@@ -137,6 +141,8 @@ class DashboardViewModel @Inject constructor(
         val locks = (values[3] as List<LockState>).associateBy { it.packageName }
         val settings = values[4] as AppSettings
         val checkpoint = values[5] as FlushCheckpoint?
+        @Suppress("UNCHECKED_CAST")
+        val persistedFeed = values[6] as List<AppNotificationEntry>
 
         val effDate = live.effectiveDate.ifBlank {
             DateKeyUtils.dateKeyFromEpochMillis(wallClock.nowMs(), wallClock.zone())
@@ -204,6 +210,21 @@ class DashboardViewModel @Inject constructor(
             )
         }
 
+        val existingIds = persistedFeed.map { it.id }.toSet()
+        val extraInMemory = live.inAppAlerts
+            .filter { it.id !in existingIds }
+            .map { alert ->
+                AppNotificationEntry(
+                    id = alert.id,
+                    title = alert.title,
+                    body = alert.body,
+                    category = if (alert.isBreakReminder) NotificationCategory.BREAK_REMINDER else NotificationCategory.USAGE_WARNING,
+                    timestampMs = wallClock.nowMs(),
+                    isBreakReminder = alert.isBreakReminder,
+                )
+            }
+        val notifications = (persistedFeed + extraInMemory).sortedByDescending { it.timestampMs }
+
         DashboardUiState(
             effectiveDate = effDate,
             healthState = health,
@@ -220,6 +241,7 @@ class DashboardViewModel @Inject constructor(
             totalUsedMsToday = snapshot.totalUsedMsToday,
             totalScrollsToday = totalScrolls,
             inAppAlerts = live.inAppAlerts,
+            notifications = notifications,
             appCards = cards,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), DashboardUiState())
@@ -250,6 +272,10 @@ class DashboardViewModel @Inject constructor(
 
     fun dismissAlert(id: String) {
         trackingEngine.dismissInAppAlert(id)
+    }
+
+    fun clearAllNotifications() {
+        trackingEngine.clearAllNotifications()
     }
 
     private fun isRealAccessibilityEnabled(): Boolean {

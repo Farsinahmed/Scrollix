@@ -190,3 +190,22 @@ data class AppSettings(
         val DEFAULT_WARNING_THRESHOLDS = listOf(50, 80, 90, 100)
     }
 }
+
+@Serializable
+enum class NotificationCategory {
+    USAGE_WARNING,
+    BREAK_REMINDER,
+    LIMIT_LOCKED,
+    WEEKLY_REPORT,
+}
+
+@Serializable
+data class AppNotificationEntry(
+    val id: String,
+    val title: String,
+    val body: String,
+    val packageName: String? = null,
+    val category: NotificationCategory,
+    val timestampMs: Long,
+    val isBreakReminder: Boolean = false,
+)

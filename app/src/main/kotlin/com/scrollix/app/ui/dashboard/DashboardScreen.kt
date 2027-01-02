@@ -5,6 +5,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +13,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -38,14 +46,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.scrollix.app.ui.components.AppBrandIcon
-import com.scrollix.app.ui.components.BreakTimeCupSticker
 import com.scrollix.app.ui.components.CircularLimitRing
 import com.scrollix.app.ui.components.MindfulClockLeafSticker
 import com.scrollix.app.ui.components.ScrollixBrandTopBar
@@ -60,6 +69,7 @@ import kotlin.math.max
 fun DashboardScreen(
     onOpenUnlockWithNonce: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenNotifications: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -149,6 +159,12 @@ fun DashboardScreen(
             ScrollixBrandTopBar(
                 title = "Scrollix",
                 subtitle = if (state.observeOnly) "Baseline Observation" else "Focus Guard Active",
+                actions = {
+                    DashboardNotificationBellButton(
+                        count = state.notifications.size,
+                        onClick = onOpenNotifications,
+                    )
+                },
             )
         },
     ) { padding ->
@@ -251,41 +267,6 @@ fun DashboardScreen(
                         actionLabel = "Re-sync date tracking",
                         onAction = onOpenSettings,
                     )
-                }
-            }
-
-            items(state.inAppAlerts, key = { it.id }) { alert ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ScrollixColors.MintSoft),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, ScrollixColors.BorderMint),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (alert.isBreakReminder) {
-                            BreakTimeCupSticker(size = 42.dp)
-                        } else {
-                            MindfulClockLeafSticker(size = 42.dp)
-                        }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(alert.title, fontWeight = FontWeight.Bold, color = ScrollixColors.InkDark)
-                            Text(alert.body, style = MaterialTheme.typography.bodySmall, color = ScrollixColors.InkMuted)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (alert.isBreakReminder) {
-                                    OutlinedButton(onClick = { viewModel.snoozeBreakReminder() }) {
-                                        Text("Snooze 10m")
-                                    }
-                                }
-                                TextButton(onClick = { viewModel.dismissAlert(alert.id) }) {
-                                    Text("Dismiss")
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -546,6 +527,53 @@ internal fun AppCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Unlock")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DashboardNotificationBellButton(
+    count: Int,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier.padding(end = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = ScrollixColors.MintSoft,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, ScrollixColors.BorderMint),
+        ) {
+            IconButton(
+                onClick = onClick,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("dashboard_bell_button"),
+            ) {
+                BadgedBox(
+                    badge = {
+                        if (count > 0) {
+                            Badge(
+                                containerColor = ScrollixColors.EmeraldPrimary,
+                                contentColor = Color.White,
+                            ) {
+                                Text(
+                                    text = if (count > 99) "99+" else "$count",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Notifications,
+                        contentDescription = "Notifications",
+                        tint = ScrollixColors.EmeraldPrimary,
+                    )
                 }
             }
         }

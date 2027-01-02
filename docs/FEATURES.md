@@ -12,6 +12,7 @@ An end-to-end overview of Scrollix's user-facing screens and controls.
 ---
 
 ## 2. Dashboard
+- **Notifications Bell & Dedicated Notifications Page:** The top-right Bell button shows a live count badge for recent alerts and opens a dedicated **Notifications** page displaying persistent **Usage Warnings**, **Break Reminders**, **App Locked** alerts, and **Weekly Report** notifications with **Snooze 10m**, **Dismiss**, and **Clear all** controls.
 - **Daily Summary Card:** Shows today's total screen time across tracked apps, approximate scroll count (`scrolls (approx.)`), and tracking accuracy badge (*Enhanced usage accuracy active* when Usage Access is granted, or *Standard usage tracking*).
 - **Baseline Observation Banner (Days 1–7):** During the initial 7-day baseline window, displays `Collecting baseline: day X of 7` and `Limits start on <date>`, plus a **Start enforcing now** option if you want active locks immediately.
 - **Per-App Progress Cards:** Live cards for your tracked apps (**Instagram** and **YouTube** preloaded by default, plus any added apps) with brand icons, circular limit rings, mint/emerald progress bars, and status pills (`Observe-only`, `Active`, `Locked`, `Unlocked (Xm left)`, or `Paused`). Locked cards include an in-app **Unlock** button.

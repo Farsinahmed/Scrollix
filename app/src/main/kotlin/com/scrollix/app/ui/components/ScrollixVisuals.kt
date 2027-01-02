@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -53,12 +54,14 @@ import com.scrollix.core.model.AppCatalog
 fun ScrollixBrandTopBar(
     title: String,
     subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = ScrollixColors.CrispBackground,
             titleContentColor = ScrollixColors.InkDark,
         ),
+        actions = actions,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
